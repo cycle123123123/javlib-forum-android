@@ -1,6 +1,8 @@
 package com.javlib.forum.data.session
 
+import android.content.Context
 import android.util.Log
+import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.SavedTopicRecord
 import com.javlib.forum.data.model.TopicDetailPage
 import com.javlib.forum.data.model.UserProfile
@@ -9,6 +11,8 @@ import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.network.ForumRepository
 import com.javlib.forum.data.network.ImageRequestPolicy
 import com.javlib.forum.data.network.SessionStore
+import com.javlib.forum.data.update.AppUpdater
+import com.javlib.forum.data.update.ReleaseInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +31,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class WebViewTask(
     val title: String,
@@ -42,6 +47,18 @@ data class SessionRefreshEvent(
     val refreshFeedOrTopic: Boolean,
     val refreshAccount: Boolean,
     val refreshPm: Boolean
+)
+
+data class AppUpdateState(
+    val isChecking: Boolean = false,
+    val availableRelease: ReleaseInfo? = null,
+    val showDialog: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val isInstalling: Boolean = false,
+    val installError: String? = null
 )
 
 data class AppSessionState(
@@ -60,7 +77,12 @@ data class AppSessionState(
     val unreadPmCount: Int = 0,
     val searchHistory: List<String> = emptyList(),
     val isCheckingBookmarks: Boolean = false,
-    val bookmarkCheckProgress: String = ""
+    val bookmarkCheckProgress: String = "",
+    val autoCheckUpdate: Boolean = true,
+    val rootSilentInstall: Boolean = true,
+    val autoSilentUpdate: Boolean = false,
+    val githubRepo: String = BuildConfig.GITHUB_REPO,
+    val updateState: AppUpdateState = AppUpdateState()
 )
 
 class AppStateStore(
@@ -85,7 +107,11 @@ class AppStateStore(
                 .toSet(),
             bookmarks = sessionStore.loadBookmarks(),
             history = sessionStore.loadHistory(),
-            searchHistory = sessionStore.loadSearchHistory()
+            searchHistory = sessionStore.loadSearchHistory(),
+            autoCheckUpdate = sessionStore.autoCheckUpdate,
+            rootSilentInstall = sessionStore.rootSilentInstall,
+            autoSilentUpdate = sessionStore.autoSilentUpdate,
+            githubRepo = sessionStore.effectiveGithubRepo
         )
     )
     val state: StateFlow<AppSessionState> = _state.asStateFlow()
@@ -96,6 +122,8 @@ class AppStateStore(
 
     private var unreadPmJob: Job? = null
     private var bookmarkCheckJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     fun loadAccountProfile() {
         scope.launch {
@@ -500,5 +528,196 @@ class AppStateStore(
 
     fun clearSnack() {
         _state.update { it.copy(snackMessage = null) }
+    }
+
+    fun toggleAutoCheckUpdate(enabled: Boolean) {
+        sessionStore.autoCheckUpdate = enabled
+        _state.update { it.copy(autoCheckUpdate = enabled) }
+    }
+
+    fun toggleRootSilentInstall(enabled: Boolean) {
+        sessionStore.rootSilentInstall = enabled
+        _state.update { it.copy(rootSilentInstall = enabled) }
+    }
+
+    fun toggleAutoSilentUpdate(enabled: Boolean) {
+        sessionStore.autoSilentUpdate = enabled
+        _state.update { it.copy(autoSilentUpdate = enabled) }
+    }
+
+    fun updateGithubRepo(repo: String) {
+        sessionStore.githubRepoOverride = repo
+        val effective = sessionStore.effectiveGithubRepo
+        _state.update { it.copy(githubRepo = effective, snackMessage = "更新仓库已设为：$effective") }
+    }
+
+    fun dismissUpdateDialog() {
+        _state.update { it.copy(updateState = it.updateState.copy(showDialog = false, installError = null)) }
+    }
+
+    fun checkForUpdates(manual: Boolean, context: Context? = null) {
+        val repo = _state.value.githubRepo.ifBlank { sessionStore.effectiveGithubRepo }
+        if (_state.value.updateState.isChecking || _state.value.updateState.isDownloading) {
+            if (manual) showSnack("正在检查或下载更新中...")
+            return
+        }
+        updateCheckJob?.cancel()
+        updateCheckJob = scope.launch {
+            _state.update {
+                it.copy(updateState = it.updateState.copy(isChecking = true, installError = null))
+            }
+            try {
+                val release = AppUpdater.fetchLatestRelease(repository.httpClient, repo)
+                if (release == null) {
+                    _state.update {
+                        it.copy(updateState = it.updateState.copy(isChecking = false, availableRelease = null))
+                    }
+                    if (manual) {
+                        showSnack("仓库暂未发布任何 Release 版本")
+                    }
+                    return@launch
+                }
+                val hasNewer = AppUpdater.isNewerVersion(release.versionName, BuildConfig.VERSION_NAME)
+                if (!hasNewer) {
+                    _state.update {
+                        it.copy(updateState = it.updateState.copy(isChecking = false, availableRelease = null))
+                    }
+                    if (manual) {
+                        showSnack("当前已是最新版本 v${BuildConfig.VERSION_NAME}")
+                    }
+                    return@launch
+                }
+
+                val current = _state.value
+                val shouldSilentAuto = !manual &&
+                    current.autoSilentUpdate &&
+                    current.rootSilentInstall &&
+                    context != null
+                _state.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            isChecking = false,
+                            availableRelease = release,
+                            showDialog = !shouldSilentAuto
+                        )
+                    )
+                }
+                if (shouldSilentAuto) {
+                    downloadAndInstallUpdate(context!!)
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(updateState = it.updateState.copy(isChecking = false)) }
+                throw e
+            } catch (e: Exception) {
+                Log.w("JavLibForum", "checkForUpdates failed: ${e.message}", e)
+                _state.update { it.copy(updateState = it.updateState.copy(isChecking = false)) }
+                if (manual) {
+                    showSnack(e.message ?: "检查更新失败")
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val release = _state.value.updateState.availableRelease ?: return
+        if (_state.value.updateState.isDownloading || _state.value.updateState.isInstalling) return
+        val appContext = context.applicationContext
+        updateDownloadJob?.cancel()
+        updateDownloadJob = scope.launch {
+            _state.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isDownloading = true,
+                        downloadProgress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes,
+                        installError = null
+                    )
+                )
+            }
+            try {
+                val dest = File(File(appContext.cacheDir, "updates"), "javlib-forum-update.apk")
+                val file = AppUpdater.downloadApk(
+                    httpClient = repository.httpClient,
+                    apkUrl = release.apkUrl,
+                    destFile = dest
+                ) { downloaded, total ->
+                    val effectiveTotal = if (total > 0L) total else release.apkSizeBytes
+                    val progress = if (effectiveTotal > 0L) {
+                        (downloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    _state.update { s ->
+                        s.copy(
+                            updateState = s.updateState.copy(
+                                downloadedBytes = downloaded,
+                                totalBytes = effectiveTotal,
+                                downloadProgress = progress
+                            )
+                        )
+                    }
+                }
+
+                if (_state.value.rootSilentInstall) {
+                    _state.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isDownloading = false,
+                                isInstalling = true,
+                                downloadProgress = 1f
+                            )
+                        )
+                    }
+                    val rootRes = AppUpdater.installApkWithRoot(file)
+                    if (rootRes.success) {
+                        _state.update {
+                            it.copy(
+                                updateState = it.updateState.copy(isInstalling = false, showDialog = false),
+                                snackMessage = "Root 静默安装成功，正在重启..."
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                updateState = it.updateState.copy(isInstalling = false, showDialog = false),
+                                snackMessage = "Root 静默安装失败，已切换系统安装器"
+                            )
+                        }
+                        AppUpdater.installApkWithSystemInstaller(appContext, file)
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isDownloading = false,
+                                isInstalling = false,
+                                showDialog = false
+                            )
+                        )
+                    }
+                    AppUpdater.installApkWithSystemInstaller(appContext, file)
+                }
+            } catch (e: CancellationException) {
+                _state.update {
+                    it.copy(updateState = it.updateState.copy(isDownloading = false, isInstalling = false))
+                }
+                throw e
+            } catch (e: Exception) {
+                Log.w("JavLibForum", "downloadAndInstallUpdate failed: ${e.message}", e)
+                _state.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            isDownloading = false,
+                            isInstalling = false,
+                            installError = e.message ?: "更新失败"
+                        )
+                    )
+                }
+                if (!_state.value.updateState.showDialog) {
+                    showSnack("自动更新失败：${e.message ?: "请检查网络"}")
+                }
+            }
+        }
     }
 }

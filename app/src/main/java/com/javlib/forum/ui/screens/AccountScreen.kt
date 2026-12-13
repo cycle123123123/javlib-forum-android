@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.DefaultMirrors
 import com.javlib.forum.data.session.AppSessionState
 import com.javlib.forum.ui.theme.IosColors
@@ -50,10 +51,17 @@ fun AccountScreen(
     onSwitchLanguage: (String) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleTextOnly: (Boolean) -> Unit,
-    onOpenWebPage: (String, String) -> Unit
+    onOpenWebPage: (String, String) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onToggleAutoCheckUpdate: (Boolean) -> Unit,
+    onToggleRootSilentInstall: (Boolean) -> Unit,
+    onToggleAutoSilentUpdate: (Boolean) -> Unit,
+    onUpdateGithubRepo: (String) -> Unit
 ) {
     var showMirrorDialog by remember { mutableStateOf(false) }
     var customMirrorInput by remember(state.mirrorHost) { mutableStateOf(state.mirrorHost) }
+    var showRepoDialog by remember { mutableStateOf(false) }
+    var repoInput by remember(state.githubRepo) { mutableStateOf(state.githubRepo) }
 
     Column(
         modifier = Modifier
@@ -282,6 +290,104 @@ fun AccountScreen(
                     }
                 }
             }
+
+            // Group 4: In-App OTA Updates & Root Install
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "应用更新 (GitHub Releases)",
+                        color = IosColors.Muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    IosGroupedCard {
+                        val available = state.updateState.availableRelease
+                        val updateTrailing = when {
+                            state.updateState.isChecking -> "检查中..."
+                            state.updateState.isDownloading -> "下载中 ${(state.updateState.downloadProgress * 100).toInt()}%"
+                            state.updateState.isInstalling -> "安装中..."
+                            available != null -> "发现新版 v${available.versionName}"
+                            else -> "当前 v${BuildConfig.VERSION_NAME}"
+                        }
+                        AccountRow(
+                            title = "检查应用更新",
+                            trailing = updateTrailing,
+                            trailingColor = if (available != null) IosColors.Red else IosColors.Muted
+                        ) {
+                            onCheckUpdate()
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("启动时自动检查更新", color = IosColors.Label, fontSize = 15.sp)
+                                Text("打开 App 时静默检查是否有新版本", color = IosColors.Muted, fontSize = 12.sp)
+                            }
+                            Switch(
+                                checked = state.autoCheckUpdate,
+                                onCheckedChange = onToggleAutoCheckUpdate,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = IosColors.Green
+                                )
+                            )
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Root 静默自动安装", color = IosColors.Label, fontSize = 15.sp)
+                                Text("通过 su 后台覆盖安装并自动重启，失败自动回退系统安装", color = IosColors.Muted, fontSize = 12.sp)
+                            }
+                            Switch(
+                                checked = state.rootSilentInstall,
+                                onCheckedChange = onToggleRootSilentInstall,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = IosColors.Green
+                                )
+                            )
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("后台全自动更新", color = IosColors.Label, fontSize = 15.sp)
+                                Text("检测到新版免弹窗直接下载并 Root 安装", color = IosColors.Muted, fontSize = 12.sp)
+                            }
+                            Switch(
+                                checked = state.autoSilentUpdate,
+                                onCheckedChange = onToggleAutoSilentUpdate,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = IosColors.Green
+                                )
+                            )
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        AccountRow("GitHub 更新仓库", state.githubRepo) {
+                            repoInput = state.githubRepo
+                            showRepoDialog = true
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -347,6 +453,43 @@ fun AccountScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showMirrorDialog = false }) {
+                    Text("取消", color = IosColors.Muted)
+                }
+            }
+        )
+    }
+
+    if (showRepoDialog) {
+        AlertDialog(
+            onDismissRequest = { showRepoDialog = false },
+            containerColor = IosColors.Surface,
+            title = {
+                Text("设置 GitHub 更新仓库", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("格式为 owner/repo，例如 cycle123123123/javlib-forum-android", color = IosColors.Muted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text("GitHub 仓库", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateGithubRepo(repoInput)
+                        showRepoDialog = false
+                    }
+                ) {
+                    Text("保存", color = IosColors.Blue, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRepoDialog = false }) {
                     Text("取消", color = IosColors.Muted)
                 }
             }

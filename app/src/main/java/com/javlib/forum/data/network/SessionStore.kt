@@ -3,6 +3,7 @@ package com.javlib.forum.data.network
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.SavedTopicRecord
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +33,28 @@ class SessionStore(context: Context) {
     var darkMode: Boolean
         get() = prefs.getBoolean(KEY_DARK_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_DARK_MODE, value).apply()
+
+    var autoCheckUpdate: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, value).apply()
+
+    var rootSilentInstall: Boolean
+        get() = prefs.getBoolean(KEY_ROOT_SILENT_INSTALL, true)
+        set(value) = prefs.edit().putBoolean(KEY_ROOT_SILENT_INSTALL, value).apply()
+
+    var autoSilentUpdate: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SILENT_UPDATE, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SILENT_UPDATE, value).apply()
+
+    var githubRepoOverride: String
+        get() = prefs.getString(KEY_GITHUB_REPO, "") ?: ""
+        set(value) {
+            val cleaned = value.trim().removePrefix("https://github.com/").trim('/')
+            prefs.edit().putString(KEY_GITHUB_REPO, cleaned).apply()
+        }
+
+    val effectiveGithubRepo: String
+        get() = githubRepoOverride.ifBlank { BuildConfig.GITHUB_REPO }
 
     var blacklistCsv: String
         get() = prefs.getString(KEY_BLACKLIST_CSV, "") ?: ""
@@ -277,5 +300,9 @@ class SessionStore(context: Context) {
         private const val KEY_HISTORY = "saved_history"
         private const val KEY_SEARCH_HISTORY = "search_history"
         private const val KEY_DARK_MODE = "dark_mode"
+        private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
+        private const val KEY_ROOT_SILENT_INSTALL = "root_silent_install"
+        private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update"
+        private const val KEY_GITHUB_REPO = "github_repo_override"
     }
 }

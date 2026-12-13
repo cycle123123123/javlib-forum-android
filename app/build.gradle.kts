@@ -12,8 +12,13 @@ android {
         applicationId = "com.javlib.forum"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        val appVersionCode = (project.findProperty("APP_VERSION_CODE") as? String)?.toIntOrNull() ?: 2
+        val appVersionName = (project.findProperty("APP_VERSION_NAME") as? String)?.takeIf { it.isNotBlank() } ?: "1.1.0"
+        val githubRepo = (project.findProperty("GITHUB_REPO") as? String)?.takeIf { it.isNotBlank() }
+            ?: "cycle123123123/javlib-forum-android"
+        versionCode = appVersionCode
+        versionName = appVersionName
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -77,5 +82,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
