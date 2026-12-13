@@ -1,0 +1,395 @@
+package com.javlib.forum.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.javlib.forum.JavLibApplication
+import com.javlib.forum.data.model.TopicDetailPage
+import com.javlib.forum.data.network.CloudflareChallengeException
+import com.javlib.forum.data.network.LoginRequiredException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class TopicScrollTarget(
+    val pageKey: String,
+    val index: Int,
+    val offset: Int,
+    val token: Long
+)
+
+data class TopicUiState(
+    val openTopicDetail: TopicDetailPage? = null,
+    val currentTopicOpAuthor: String = "",
+    val isLoadingTopic: Boolean = false,
+    val isSubmittingReply: Boolean = false,
+    val replyError: String? = null,
+    val topicError: String? = null,
+    val expandedHiddenKeys: Set<String> = emptySet(),
+    val authorFilter: String? = null,
+    val pendingScrollTarget: TopicScrollTarget? = null
+)
+
+class TopicViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as JavLibApplication
+    private val repository = app.repository
+    private val appStateStore = app.appStateStore
+
+    private val _uiState = MutableStateFlow(TopicUiState())
+    val uiState: StateFlow<TopicUiState> = _uiState.asStateFlow()
+
+    private data class TopicHistoryEntry(
+        val detail: TopicDetailPage,
+        val opAuthor: String,
+        val authorFilter: String?,
+        val scrollIndex: Int,
+        val scrollOffset: Int
+    )
+
+    private var topicJob: Job? = null
+    private val topicBackStack = ArrayDeque<TopicHistoryEntry>()
+    private var currentScrollPageKey: String = ""
+    private var currentScrollIndex: Int = 0
+    private var currentScrollOffset: Int = 0
+    private var scrollTokenSeq: Long = 0L
+
+    fun updateCurrentScrollPosition(pageKey: String, index: Int, offset: Int) {
+        if (_uiState.value.pendingScrollTarget?.pageKey == pageKey) return
+        currentScrollPageKey = pageKey
+        currentScrollIndex = index.coerceAtLeast(0)
+        currentScrollOffset = offset.coerceAtLeast(0)
+    }
+
+    fun consumeScrollTarget(token: Long) {
+        _uiState.update { state ->
+            if (state.pendingScrollTarget?.token == token) {
+                state.copy(pendingScrollTarget = null)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun openTopic(
+        topicId: Int,
+        boardId: Int = 11,
+        page: Int = 1,
+        fallbackBoardName: String = "大众论坛",
+        pushToBackStack: Boolean = false
+    ) {
+        topicJob?.cancel()
+        val prevState = _uiState.value
+        val prevDetail = prevState.openTopicDetail
+        if (pushToBackStack) {
+            if (prevDetail != null && prevDetail.topicId != topicId && prevDetail.posts.isNotEmpty()) {
+                if (topicBackStack.size >= 10) {
+                    topicBackStack.removeFirst()
+                }
+                val prevPageKey = "${prevDetail.topicId}_${prevDetail.currentPage}"
+                val savedIndex = if (currentScrollPageKey == prevPageKey) currentScrollIndex else 0
+                val savedOffset = if (currentScrollPageKey == prevPageKey) currentScrollOffset else 0
+                topicBackStack.addLast(
+                    TopicHistoryEntry(
+                        detail = prevDetail,
+                        opAuthor = prevState.currentTopicOpAuthor,
+                        authorFilter = prevState.authorFilter,
+                        scrollIndex = savedIndex,
+                        scrollOffset = savedOffset
+                    )
+                )
+            }
+        } else if (prevDetail == null || prevDetail.topicId != topicId) {
+            topicBackStack.clear()
+        }
+        val nextPageKey = "${topicId}_$page"
+        if (currentScrollPageKey != nextPageKey) {
+            currentScrollPageKey = ""
+            currentScrollIndex = 0
+            currentScrollOffset = 0
+        }
+        topicJob = viewModelScope.launch {
+            _uiState.update { state ->
+                val currentDetail = state.openTopicDetail?.takeIf { it.topicId == topicId }
+                state.copy(
+                    isLoadingTopic = true,
+                    topicError = null,
+                    pendingScrollTarget = null,
+                    currentTopicOpAuthor = if (currentDetail != null) state.currentTopicOpAuthor else "",
+                    authorFilter = if (currentDetail != null) state.authorFilter else null,
+                    openTopicDetail = currentDetail ?: TopicDetailPage(
+                        topicId = topicId,
+                        title = "加载中...",
+                        boardId = boardId,
+                        boardName = fallbackBoardName,
+                        posts = emptyList(),
+                        currentPage = page,
+                        totalPages = page,
+                        hasNextPage = false
+                    )
+                )
+            }
+            try {
+                val detail = repository.fetchTopicDetail(topicId, boardId, page)
+                appStateStore.recordHistoryAndSyncBookmark(detail)
+                _uiState.update {
+                    it.copy(
+                        openTopicDetail = detail,
+                        currentTopicOpAuthor = detail.opAuthor.ifBlank { it.currentTopicOpAuthor },
+                        isLoadingTopic = false,
+                        topicError = null
+                    )
+                }
+                if (page > 1 && _uiState.value.currentTopicOpAuthor.isBlank()) {
+                    loadTopicOpAuthor(topicId, boardId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                _uiState.update {
+                    it.copy(isLoadingTopic = false, topicError = "需要通过 Cloudflare 验证")
+                }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(isLoadingTopic = false, topicError = e.message ?: "加载帖子失败")
+                }
+            }
+        }
+    }
+
+    private suspend fun loadTopicOpAuthor(topicId: Int, boardId: Int) {
+        val author = try {
+            repository.fetchTopicDetail(topicId, boardId).opAuthor
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        _uiState.update {
+            if (it.openTopicDetail?.topicId == topicId) it.copy(currentTopicOpAuthor = author) else it
+        }
+    }
+
+    fun refreshCurrentTopic() {
+        val current = _uiState.value.openTopicDetail ?: return
+        openTopic(current.topicId, current.boardId, current.currentPage, current.boardName)
+    }
+
+    fun setAuthorFilter(author: String?) {
+        _uiState.update { it.copy(authorFilter = author?.trim()?.ifBlank { null }) }
+    }
+
+    fun closeTopic() {
+        topicJob?.cancel()
+        val previous = topicBackStack.removeLastOrNull()
+        if (previous != null) {
+            val restoredPageKey = "${previous.detail.topicId}_${previous.detail.currentPage}"
+            currentScrollPageKey = restoredPageKey
+            currentScrollIndex = previous.scrollIndex
+            currentScrollOffset = previous.scrollOffset
+            val target = TopicScrollTarget(
+                pageKey = restoredPageKey,
+                index = previous.scrollIndex,
+                offset = previous.scrollOffset,
+                token = ++scrollTokenSeq
+            )
+            _uiState.update {
+                it.copy(
+                    openTopicDetail = previous.detail,
+                    currentTopicOpAuthor = previous.opAuthor,
+                    isLoadingTopic = false,
+                    topicError = null,
+                    replyError = null,
+                    authorFilter = previous.authorFilter,
+                    pendingScrollTarget = target
+                )
+            }
+        } else {
+            currentScrollPageKey = ""
+            currentScrollIndex = 0
+            currentScrollOffset = 0
+            _uiState.update {
+                it.copy(
+                    openTopicDetail = null,
+                    currentTopicOpAuthor = "",
+                    isLoadingTopic = false,
+                    topicError = null,
+                    replyError = null,
+                    authorFilter = null,
+                    pendingScrollTarget = null
+                )
+            }
+        }
+    }
+
+    fun closeAllTopics() {
+        topicJob?.cancel()
+        topicBackStack.clear()
+        currentScrollPageKey = ""
+        currentScrollIndex = 0
+        currentScrollOffset = 0
+        _uiState.update {
+            it.copy(
+                openTopicDetail = null,
+                currentTopicOpAuthor = "",
+                isLoadingTopic = false,
+                topicError = null,
+                replyError = null,
+                authorFilter = null,
+                pendingScrollTarget = null
+            )
+        }
+    }
+
+    fun toggleHiddenBlock(key: String) {
+        _uiState.update { state ->
+            val updated = state.expandedHiddenKeys.toMutableSet()
+            if (!updated.add(key)) updated.remove(key)
+            state.copy(expandedHiddenKeys = updated)
+        }
+    }
+
+    fun submitReplyNative(
+        topicId: Int,
+        boardId: Int,
+        topicTitle: String,
+        jsPostId: String,
+        bbcodeBody: String,
+        onSuccess: () -> Unit
+    ) {
+        if (bbcodeBody.isBlank()) {
+            _uiState.update { it.copy(replyError = "回复内容不能为空") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingReply = true, replyError = null) }
+            try {
+                val res = repository.submitPublicPost(
+                    boardId = boardId,
+                    topicId = topicId,
+                    title = topicTitle,
+                    postText = bbcodeBody,
+                    postId = jsPostId
+                )
+                _uiState.update { it.copy(isSubmittingReply = false, replyError = null) }
+                appStateStore.showSnack("回复已发送")
+                onSuccess()
+                openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
+            } catch (e: CloudflareChallengeException) {
+                _uiState.update { it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                val msg = e.message ?: "发送回复失败"
+                _uiState.update { it.copy(isSubmittingReply = false, replyError = msg) }
+                appStateStore.showSnack(msg)
+            }
+        }
+    }
+
+    fun clearReplyError() {
+        _uiState.update { it.copy(replyError = null) }
+    }
+
+    fun editPostNative(
+        topicId: Int,
+        boardId: Int,
+        topicTitle: String,
+        postId: String,
+        bbcodeBody: String,
+        onSuccess: () -> Unit
+    ) {
+        if (bbcodeBody.isBlank()) {
+            _uiState.update { it.copy(replyError = "内容不能为空") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingReply = true, replyError = null) }
+            try {
+                val res = repository.submitPublicPost(
+                    boardId = boardId,
+                    topicId = topicId,
+                    title = topicTitle,
+                    postText = bbcodeBody,
+                    postId = postId.removePrefix("post_").trim(),
+                    preservePostText = true
+                )
+                _uiState.update { it.copy(isSubmittingReply = false, replyError = null) }
+                appStateStore.showSnack("已保存修改")
+                onSuccess()
+                openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
+            } catch (e: CloudflareChallengeException) {
+                _uiState.update { it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                val msg = e.message ?: "编辑失败"
+                _uiState.update { it.copy(isSubmittingReply = false, replyError = msg) }
+                appStateStore.showSnack(msg)
+            }
+        }
+    }
+
+    fun deletePostNative(
+        topicId: Int,
+        boardId: Int,
+        page: Int,
+        postId: String,
+        onTopicDeleted: (Int) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val topicDeleted = repository.deletePublicPost(postId)
+                if (topicDeleted) {
+                    closeTopic()
+                    appStateStore.showSnack("主题已删除")
+                    onTopicDeleted(boardId)
+                } else {
+                    appStateStore.showSnack("楼层已删除")
+                    openTopic(topicId, boardId, page)
+                }
+            } catch (e: CloudflareChallengeException) {
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                appStateStore.showSnack(e.message ?: "删除失败")
+            }
+        }
+    }
+
+    fun followUserFromPost(username: String) {
+        if (username.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val msg = repository.followUser(username)
+                appStateStore.addFollowedAuthor(username)
+                appStateStore.showSnack(msg)
+            } catch (e: CloudflareChallengeException) {
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                appStateStore.openLoginWebView()
+            } catch (e: Exception) {
+                appStateStore.showSnack(e.message ?: "关注失败")
+            }
+        }
+    }
+
+    fun blockUserFromPost(username: String, onBlacklistUpdated: () -> Unit = {}) {
+        if (username.isBlank()) return
+        viewModelScope.launch {
+            try {
+                val updated = repository.blockUserByUsername(username)
+                appStateStore.setBlockedAuthors(updated.users.map { u -> u.username }.toSet())
+                appStateStore.showSnack("已拉黑 $username，其发言已折叠")
+                onBlacklistUpdated()
+            } catch (e: CloudflareChallengeException) {
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                appStateStore.openLoginWebView()
+            } catch (e: Exception) {
+                appStateStore.showSnack("拉黑失败：${e.message}")
+            }
+        }
+    }
+}
