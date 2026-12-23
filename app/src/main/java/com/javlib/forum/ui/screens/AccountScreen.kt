@@ -33,11 +33,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.DefaultMirrors
 import com.javlib.forum.data.session.AccountAuthState
 import com.javlib.forum.data.session.AccountFailureKind
 import com.javlib.forum.data.session.AppSessionState
+import com.javlib.forum.data.update.AppUpdateCoordinator
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
 import com.javlib.forum.ui.theme.IosHairline
@@ -122,16 +124,12 @@ fun AccountScreen(
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleTextOnly: (Boolean) -> Unit,
     onOpenWebPage: (String, String) -> Unit,
-    onCheckUpdate: () -> Unit,
-    onToggleAutoCheckUpdate: (Boolean) -> Unit,
-    onToggleRootSilentInstall: (Boolean) -> Unit,
-    onToggleAutoSilentUpdate: (Boolean) -> Unit,
-    onUpdateGithubRepo: (String) -> Unit
+    updateCoordinator: AppUpdateCoordinator
 ) {
     var showMirrorDialog by remember { mutableStateOf(false) }
     var customMirrorInput by remember(state.mirrorHost) { mutableStateOf(state.mirrorHost) }
     var showRepoDialog by remember { mutableStateOf(false) }
-    var repoInput by remember(state.githubRepo) { mutableStateOf(state.githubRepo) }
+    var repoInput by remember { mutableStateOf("") }
     val cardDisplay = remember(
         state.accountAuthState,
         state.accountFailureKind,
@@ -382,100 +380,13 @@ fun AccountScreen(
 
             // Group 4: In-App OTA Updates & Root Install
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "应用更新 (GitHub Releases)",
-                        color = IosColors.Muted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                    IosGroupedCard {
-                        val available = state.updateState.availableRelease
-                        val updateTrailing = when {
-                            state.updateState.isChecking -> "检查中..."
-                            state.updateState.isDownloading -> "下载中 ${(state.updateState.downloadProgress * 100).toInt()}%"
-                            state.updateState.isInstalling -> "安装中..."
-                            available != null -> "发现新版 v${available.versionName}"
-                            else -> "当前 v${BuildConfig.VERSION_NAME}"
-                        }
-                        AccountRow(
-                            title = "检查应用更新",
-                            trailing = updateTrailing,
-                            trailingColor = if (available != null) IosColors.Red else IosColors.Muted
-                        ) {
-                            onCheckUpdate()
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("启动时自动检查更新", color = IosColors.Label, fontSize = 15.sp)
-                                Text("打开 App 时静默检查是否有新版本", color = IosColors.Muted, fontSize = 12.sp)
-                            }
-                            Switch(
-                                checked = state.autoCheckUpdate,
-                                onCheckedChange = onToggleAutoCheckUpdate,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = IosColors.Green
-                                )
-                            )
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Root 静默自动安装", color = IosColors.Label, fontSize = 15.sp)
-                                Text("通过 su 后台覆盖安装并自动重启，失败自动回退系统安装", color = IosColors.Muted, fontSize = 12.sp)
-                            }
-                            Switch(
-                                checked = state.rootSilentInstall,
-                                onCheckedChange = onToggleRootSilentInstall,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = IosColors.Green
-                                )
-                            )
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("后台全自动更新", color = IosColors.Label, fontSize = 15.sp)
-                                Text("检测到新版免弹窗直接下载并 Root 安装", color = IosColors.Muted, fontSize = 12.sp)
-                            }
-                            Switch(
-                                checked = state.autoSilentUpdate,
-                                onCheckedChange = onToggleAutoSilentUpdate,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = IosColors.Green
-                                )
-                            )
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        AccountRow("GitHub 更新仓库", state.githubRepo) {
-                            repoInput = state.githubRepo
-                            showRepoDialog = true
-                        }
+                AccountUpdateSection(
+                    updateCoordinator = updateCoordinator,
+                    onEditGithubRepo = { currentRepo ->
+                        repoInput = currentRepo
+                        showRepoDialog = true
                     }
-                }
+                )
             }
         }
     }
@@ -570,7 +481,7 @@ fun AccountScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onUpdateGithubRepo(repoInput)
+                        updateCoordinator.updateGithubRepo(repoInput)
                         showRepoDialog = false
                     }
                 ) {
@@ -583,6 +494,107 @@ fun AccountScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun AccountUpdateSection(
+    updateCoordinator: AppUpdateCoordinator,
+    onEditGithubRepo: (String) -> Unit
+) {
+    val updateState by updateCoordinator.state.collectAsStateWithLifecycle()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "应用更新 (GitHub Releases)",
+            color = IosColors.Muted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        IosGroupedCard {
+            val available = updateState.availableRelease
+            val updateTrailing = when {
+                updateState.isChecking -> "检查中..."
+                updateState.isDownloading -> "下载中 ${(updateState.downloadProgress * 100).toInt()}%"
+                updateState.isInstalling -> "安装中..."
+                available != null -> "发现新版 v${available.versionName}"
+                else -> "当前 v${BuildConfig.VERSION_NAME}"
+            }
+            AccountRow(
+                title = "检查应用更新",
+                trailing = updateTrailing,
+                trailingColor = if (available != null) IosColors.Red else IosColors.Muted
+            ) {
+                updateCoordinator.checkForUpdates(manual = true)
+            }
+            IosHairline(modifier = Modifier.padding(start = 16.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("启动时自动检查更新", color = IosColors.Label, fontSize = 15.sp)
+                    Text("打开 App 时静默检查是否有新版本", color = IosColors.Muted, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = updateState.autoCheckUpdate,
+                    onCheckedChange = { updateCoordinator.toggleAutoCheckUpdate(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = IosColors.Green
+                    )
+                )
+            }
+            IosHairline(modifier = Modifier.padding(start = 16.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Root 静默自动安装", color = IosColors.Label, fontSize = 15.sp)
+                    Text("通过 su 后台覆盖安装并自动重启，失败自动回退系统安装", color = IosColors.Muted, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = updateState.rootSilentInstall,
+                    onCheckedChange = { updateCoordinator.toggleRootSilentInstall(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = IosColors.Green
+                    )
+                )
+            }
+            IosHairline(modifier = Modifier.padding(start = 16.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("后台全自动更新", color = IosColors.Label, fontSize = 15.sp)
+                    Text("检测到新版免弹窗直接下载并 Root 安装", color = IosColors.Muted, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = updateState.autoSilentUpdate,
+                    onCheckedChange = { updateCoordinator.toggleAutoSilentUpdate(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = IosColors.Green
+                    )
+                )
+            }
+            IosHairline(modifier = Modifier.padding(start = 16.dp))
+            AccountRow("GitHub 更新仓库", updateState.githubRepo) {
+                onEditGithubRepo(updateState.githubRepo)
+            }
+        }
     }
 }
 

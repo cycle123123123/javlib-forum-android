@@ -24,6 +24,10 @@ import coil.request.SuccessResult
 import com.javlib.forum.data.network.ForumRepository
 import com.javlib.forum.data.network.SessionStore
 import com.javlib.forum.data.session.AppStateStore
+import com.javlib.forum.data.update.AppUpdateCoordinator
+import com.javlib.forum.data.update.AppUpdatePreferences
+import com.javlib.forum.data.update.AppUpdater
+import java.io.File
 import java.security.MessageDigest
 
 class JavLibApplication : Application() {
@@ -32,6 +36,8 @@ class JavLibApplication : Application() {
     lateinit var repository: ForumRepository
         private set
     lateinit var appStateStore: AppStateStore
+        private set
+    lateinit var appUpdateCoordinator: AppUpdateCoordinator
         private set
 
     override fun onCreate() {
@@ -42,6 +48,38 @@ class JavLibApplication : Application() {
         sessionStore = SessionStore(this)
         repository = ForumRepository(this, sessionStore)
         appStateStore = AppStateStore(sessionStore, repository)
+        appUpdateCoordinator = AppUpdateCoordinator(
+            preferences = object : AppUpdatePreferences {
+                override var autoCheckUpdate: Boolean
+                    get() = sessionStore.autoCheckUpdate
+                    set(value) { sessionStore.autoCheckUpdate = value }
+                override var rootSilentInstall: Boolean
+                    get() = sessionStore.rootSilentInstall
+                    set(value) { sessionStore.rootSilentInstall = value }
+                override var autoSilentUpdate: Boolean
+                    get() = sessionStore.autoSilentUpdate
+                    set(value) { sessionStore.autoSilentUpdate = value }
+                override var githubRepoOverride: String
+                    get() = sessionStore.githubRepoOverride
+                    set(value) { sessionStore.githubRepoOverride = value }
+                override val effectiveGithubRepo: String
+                    get() = sessionStore.effectiveGithubRepo
+            },
+            currentVersionName = BuildConfig.VERSION_NAME,
+            apkDestFile = File(File(cacheDir, "updates"), "javlib-forum-update.apk"),
+            showMessage = appStateStore::showSnack,
+            fetchLatestRelease = { repo ->
+                AppUpdater.fetchLatestRelease(AppUpdater.updaterHttpClient, repo)
+            },
+            isNewerVersion = AppUpdater::isNewerVersion,
+            downloadApk = { apkUrl, destFile, onProgress ->
+                AppUpdater.downloadApk(AppUpdater.updaterHttpClient, apkUrl, destFile, onProgress)
+            },
+            verifyApk = { file -> AppUpdater.verifyDownloadedApk(this, file) },
+            installWithRoot = { file -> AppUpdater.installApkWithRoot(file) },
+            installWithSystemInstaller = { file -> AppUpdater.installApkWithSystemInstaller(this, file) },
+            onLogWarn = { msg, err -> Log.w("JavLibForum", msg, err) }
+        )
 
         val imageLoader = ImageLoader.Builder(this)
             .okHttpClient(repository.httpClient)

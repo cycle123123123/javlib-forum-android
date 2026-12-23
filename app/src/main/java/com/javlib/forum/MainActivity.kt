@@ -2,7 +2,6 @@ package com.javlib.forum
 
 import android.os.Bundle
 import android.webkit.WebView
-import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -26,9 +25,7 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -48,7 +45,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,7 +56,9 @@ import com.javlib.forum.data.network.ForumLinkTarget
 import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.session.AppStateStore
 import com.javlib.forum.data.session.isAccountAuthMirrorUrl
+import com.javlib.forum.data.update.AppUpdateCoordinator
 import com.javlib.forum.ui.screens.AccountScreen
+import com.javlib.forum.ui.screens.AppUpdateDialogHost
 import com.javlib.forum.ui.screens.BlacklistScreen
 import com.javlib.forum.ui.screens.CommentedListScreen
 import com.javlib.forum.ui.screens.ComposeTopicScreen
@@ -125,6 +123,7 @@ class MainActivity : ComponentActivity() {
                     )
                     JavLibForumApp(
                         appStateStore = appStateStore,
+                        updateCoordinator = app.appUpdateCoordinator,
                         feedViewModel = feedViewModel,
                         topicViewModel = topicViewModel,
                         pmViewModel = pmViewModel,
@@ -140,6 +139,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun JavLibForumApp(
     appStateStore: AppStateStore,
+    updateCoordinator: AppUpdateCoordinator,
     feedViewModel: FeedViewModel,
     topicViewModel: TopicViewModel,
     pmViewModel: PmViewModel,
@@ -154,12 +154,9 @@ private fun JavLibForumApp(
     val userProfileState by userProfileViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val saveableStateHolder = rememberSaveableStateHolder()
-    val appContext = LocalContext.current.applicationContext
 
-    LaunchedEffect(Unit) {
-        if (appStateStore.state.value.autoCheckUpdate) {
-            appStateStore.checkForUpdates(manual = false, context = appContext)
-        }
+    LaunchedEffect(updateCoordinator) {
+        updateCoordinator.checkForUpdatesOnStartup()
     }
 
     LaunchedEffect(Unit) {
@@ -332,11 +329,7 @@ private fun JavLibForumApp(
                                     )
                                 )
                             },
-                            onCheckUpdate = { appStateStore.checkForUpdates(manual = true, context = appContext) },
-                            onToggleAutoCheckUpdate = { enabled -> appStateStore.toggleAutoCheckUpdate(enabled) },
-                            onToggleRootSilentInstall = { enabled -> appStateStore.toggleRootSilentInstall(enabled) },
-                            onToggleAutoSilentUpdate = { enabled -> appStateStore.toggleAutoSilentUpdate(enabled) },
-                            onUpdateGithubRepo = { repo -> appStateStore.updateGithubRepo(repo) }
+                            updateCoordinator = updateCoordinator
                         )
                     }
                 }
@@ -712,96 +705,7 @@ private fun JavLibForumApp(
                 .padding(bottom = 68.dp, start = 16.dp, end = 16.dp)
         )
 
-        val updateState = sessionState.updateState
-        val availableRelease = updateState.availableRelease
-        if (updateState.showDialog && availableRelease != null) {
-            AlertDialog(
-                onDismissRequest = {
-                    if (!updateState.isDownloading && !updateState.isInstalling) {
-                        appStateStore.dismissUpdateDialog()
-                    }
-                },
-                containerColor = IosColors.Surface,
-                title = {
-                    Text(
-                        text = "发现新版本 v${availableRelease.versionName}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        color = IosColors.Label
-                    )
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "当前版本：v${BuildConfig.VERSION_NAME}",
-                            color = IosColors.Muted,
-                            fontSize = 12.sp
-                        )
-                        if (availableRelease.releaseNotes.isNotBlank()) {
-                            Text(
-                                text = availableRelease.releaseNotes,
-                                color = IosColors.SecondaryLabel,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp
-                            )
-                        }
-                        if (updateState.isDownloading) {
-                            LinearProgressIndicator(
-                                progress = { updateState.downloadProgress },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = IosColors.Blue
-                            )
-                            val pct = (updateState.downloadProgress * 100).toInt()
-                            val dlMb = updateState.downloadedBytes / (1024f * 1024f)
-                            val totalMb = updateState.totalBytes / (1024f * 1024f)
-                            val sizeLabel = if (totalMb > 0f) {
-                                String.format(Locale.getDefault(), "%.1f / %.1f MB (%d%%)", dlMb, totalMb, pct)
-                            } else {
-                                String.format(Locale.getDefault(), "已下载 %.1f MB", dlMb)
-                            }
-                            Text(sizeLabel, color = IosColors.Muted, fontSize = 12.sp)
-                        } else if (updateState.isInstalling) {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth(),
-                                color = IosColors.Green
-                            )
-                            Text("正在通过 Root 静默覆盖安装并重启...", color = IosColors.Blue, fontSize = 12.sp)
-                        }
-                        if (!updateState.installError.isNullOrBlank()) {
-                            Text(
-                                text = updateState.installError,
-                                color = IosColors.Red,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = !updateState.isDownloading && !updateState.isInstalling,
-                        onClick = { appStateStore.downloadAndInstallUpdate(appContext) }
-                    ) {
-                        Text(
-                            text = when {
-                                updateState.isDownloading -> "下载中..."
-                                updateState.isInstalling -> "安装中..."
-                                sessionState.rootSilentInstall -> "下载并 Root 安装"
-                                else -> "下载并安装"
-                            },
-                            color = IosColors.Blue,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                },
-                dismissButton = {
-                    if (!updateState.isDownloading && !updateState.isInstalling) {
-                        TextButton(onClick = { appStateStore.dismissUpdateDialog() }) {
-                            Text("稍后再说", color = IosColors.Muted)
-                        }
-                    }
-                }
-            )
-        }
+        AppUpdateDialogHost(updateCoordinator = updateCoordinator)
     }
 }
 
