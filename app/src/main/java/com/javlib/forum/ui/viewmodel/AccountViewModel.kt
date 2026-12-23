@@ -178,6 +178,23 @@ internal class AccountSocialCoordinator(
         val page: SignaturePage
     )
 
+    private data class ReadContext(
+        val pageGen: Long,
+        val requestGen: Long,
+        val sessionGen: Long,
+        val readStartVersion: Long
+    )
+
+    private data class WriteContext(
+        val id: Long,
+        val page: SocialSubPage,
+        val kind: WriteKind,
+        val targetKey: String,
+        val pageGen: Long,
+        val requestGen: Long,
+        val sessionGen: Long
+    )
+
     private val _uiState = MutableStateFlow(AccountSocialUiState())
     val uiState: StateFlow<AccountSocialUiState> = _uiState.asStateFlow()
 
@@ -202,14 +219,10 @@ internal class AccountSocialCoordinator(
     private fun isCurrentPage(originPageGen: Long, originSessionGen: Long): Boolean =
         pageGeneration.get() == originPageGen && getSessionGeneration() == originSessionGen
 
-    private fun isCurrentRequest(
-        originPageGen: Long,
-        originRequestGen: Long,
-        originSessionGen: Long
-    ): Boolean =
-        pageGeneration.get() == originPageGen &&
-            requestGeneration.get() == originRequestGen &&
-            getSessionGeneration() == originSessionGen
+    private fun isCurrentRequest(ctx: ReadContext): Boolean =
+        pageGeneration.get() == ctx.pageGen &&
+            requestGeneration.get() == ctx.requestGen &&
+            getSessionGeneration() == ctx.sessionGen
 
     private fun hasInFlightWrite(sessionGen: Long, page: SocialSubPage?): Boolean {
         if (page == null) return false
@@ -228,14 +241,18 @@ internal class AccountSocialCoordinator(
         inFlightWrites.removeAll { it.id == writeId }
     }
 
+    private fun resetSessionCache(sessionGen: Long) {
+        cachedSessionGeneration = sessionGen
+        favRemovalOutcomes.clear()
+        blacklistOutcomes.clear()
+        lastSignatureOutcome = null
+        lastFavCommitVersion = 0L
+        lastBlacklistCommitVersion = 0L
+    }
+
     private fun syncCacheWithSession(sessionGen: Long) {
         if (cachedSessionGeneration != sessionGen) {
-            cachedSessionGeneration = sessionGen
-            favRemovalOutcomes.clear()
-            blacklistOutcomes.clear()
-            lastSignatureOutcome = null
-            lastFavCommitVersion = 0L
-            lastBlacklistCommitVersion = 0L
+            resetSessionCache(sessionGen)
             _uiState.update { state ->
                 state.copy(
                     isLoadingSocial = false,
@@ -277,6 +294,202 @@ internal class AccountSocialCoordinator(
         }
     }
 
+    private fun <T> launchSocialRead(
+        page: SocialSubPage,
+        loginErrorMessage: String,
+        fallbackErrorMessage: String,
+        trackMutating: Boolean = true,
+        fetch: suspend () -> T,
+        onResult: (ReadContext, T) -> Unit
+    ) {
+        if (_uiState.value.activeSocialPage != page) return
+        val originPageGen = pageGeneration.get()
+        val originSessionGen = getSessionGeneration()
+        syncCacheWithSession(originSessionGen)
+        val oldJob = cancelActiveReadInvalidating(invalidatePage = false)
+        val ctx = ReadContext(
+            pageGen = originPageGen,
+            requestGen = requestGeneration.get(),
+            sessionGen = originSessionGen,
+            readStartVersion = mutationVersion.get()
+        )
+        _uiState.update { state ->
+            if (!isCurrentRequest(ctx)) state
+            else state.copy(
+                isLoadingSocial = true,
+                isMutatingSocial = if (trackMutating) {
+                    hasInFlightWrite(originSessionGen, state.activeSocialPage)
+                } else {
+                    false
+                },
+                socialError = null
+            )
+        }
+        oldJob?.cancel()
+        activeReadJob = scope.launch {
+            try {
+                val res = fetch()
+                if (!isCurrentRequest(ctx)) return@launch
+                activeReadJob = null
+                onResult(ctx, res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                failSocialRead(ctx, "需要通过 Cloudflare 验证", e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                failSocialRead(ctx, loginErrorMessage)
+            } catch (e: Exception) {
+                failSocialRead(ctx, e.message ?: fallbackErrorMessage)
+            }
+        }
+    }
+
+    private fun commitReadSuccess(
+        ctx: ReadContext,
+        trackMutating: Boolean = true,
+        transform: (AccountSocialUiState) -> AccountSocialUiState
+    ) {
+        _uiState.update { state ->
+            if (!isCurrentRequest(ctx)) state
+            else transform(state).copy(
+                isLoadingSocial = false,
+                isMutatingSocial = if (trackMutating) {
+                    hasInFlightWrite(ctx.sessionGen, state.activeSocialPage)
+                } else {
+                    false
+                },
+                socialError = null
+            )
+        }
+    }
+
+    private fun failSocialRead(
+        ctx: ReadContext,
+        errorMessage: String,
+        cloudflareUrl: String? = null
+    ) {
+        if (!isCurrentRequest(ctx)) return
+        activeReadJob = null
+        _uiState.update { state ->
+            if (!isCurrentRequest(ctx)) state
+            else state.copy(isLoadingSocial = false, socialError = errorMessage)
+        }
+        if (cloudflareUrl != null && isCurrentRequest(ctx)) {
+            onCloudflare(cloudflareUrl)
+        }
+    }
+
+    private fun tryAcquireSocialWrite(
+        page: SocialSubPage,
+        kind: WriteKind,
+        targetKey: String,
+        hasTargetData: () -> Boolean,
+        checkTargetLock: Boolean = true
+    ): WriteContext? {
+        if (_uiState.value.activeSocialPage != page) return null
+        val originSessionGen = getSessionGeneration()
+        if (cachedSessionGeneration != originSessionGen) return null
+        if (!hasTargetData()) return null
+        if (targetKey.isEmpty()) return null
+        if (hasInFlightWrite(originSessionGen, page)) return null
+        if (checkTargetLock && hasInFlightWrite(originSessionGen, kind, targetKey)) return null
+
+        val ctx = WriteContext(
+            id = writeSeq.incrementAndGet(),
+            page = page,
+            kind = kind,
+            targetKey = targetKey,
+            pageGen = pageGeneration.get(),
+            requestGen = requestGeneration.get(),
+            sessionGen = originSessionGen
+        )
+        inFlightWrites.add(
+            InFlightWrite(
+                id = ctx.id,
+                sessionGeneration = ctx.sessionGen,
+                page = ctx.page,
+                kind = ctx.kind,
+                targetKey = ctx.targetKey
+            )
+        )
+        _uiState.update { state ->
+            if (isCurrentPage(ctx.pageGen, ctx.sessionGen)) state.copy(isMutatingSocial = true)
+            else state
+        }
+        return ctx
+    }
+
+    private fun canReplaceFullList(
+        ctx: WriteContext,
+        samePage: Boolean,
+        writeStartCommitVersion: Long,
+        previousCommitVersion: Long,
+        globalChanged: Boolean = false
+    ): Boolean =
+        samePage &&
+            requestGeneration.get() == ctx.requestGen &&
+            writeStartCommitVersion == previousCommitVersion &&
+            !globalChanged &&
+            getSessionGeneration() == ctx.sessionGen
+
+    private fun completeWriteState(
+        ctx: WriteContext,
+        successSnack: String,
+        transform: (AccountSocialUiState, Boolean) -> AccountSocialUiState
+    ) {
+        val samePage = isCurrentPage(ctx.pageGen, ctx.sessionGen)
+        _uiState.update { state ->
+            val currentSessionGen = getSessionGeneration()
+            if (currentSessionGen != ctx.sessionGen) return@update state
+            val sameActivePageType = state.activeSocialPage == ctx.page &&
+                cachedSessionGeneration == ctx.sessionGen
+            if (!samePage && !sameActivePageType) return@update state
+            transform(state, samePage).copy(
+                isMutatingSocial = hasInFlightWrite(currentSessionGen, state.activeSocialPage)
+            )
+        }
+        if (samePage && getSessionGeneration() == ctx.sessionGen) {
+            onSnack(successSnack)
+        }
+    }
+
+    private fun <T> launchSocialWrite(
+        ctx: WriteContext,
+        execute: suspend () -> T,
+        onSuccess: (T) -> Unit,
+        errorMessage: (Exception) -> String
+    ) {
+        scope.launch {
+            try {
+                val updated = execute()
+                finishInFlight(ctx.id)
+                onSuccess(updated)
+            } catch (e: CancellationException) {
+                finishInFlight(ctx.id)
+                updateMutatingFlagAfterWrite(ctx.pageGen, ctx.sessionGen, ctx.page)
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                finishInFlight(ctx.id)
+                updateMutatingFlagAfterWrite(ctx.pageGen, ctx.sessionGen, ctx.page)
+                if (isCurrentPage(ctx.pageGen, ctx.sessionGen)) {
+                    onCloudflare(e.targetUrl)
+                }
+            } catch (e: LoginRequiredException) {
+                finishInFlight(ctx.id)
+                updateMutatingFlagAfterWrite(ctx.pageGen, ctx.sessionGen, ctx.page)
+                if (isCurrentPage(ctx.pageGen, ctx.sessionGen)) {
+                    onLoginRequired()
+                }
+            } catch (e: Exception) {
+                finishInFlight(ctx.id)
+                updateMutatingFlagAfterWrite(ctx.pageGen, ctx.sessionGen, ctx.page)
+                if (isCurrentPage(ctx.pageGen, ctx.sessionGen)) {
+                    onSnack(errorMessage(e))
+                }
+            }
+        }
+    }
+
     fun openSocialPage(page: SocialSubPage) {
         val oldJob = cancelActiveReadInvalidating(invalidatePage = true)
         val sessionGen = getSessionGeneration()
@@ -314,13 +527,7 @@ internal class AccountSocialCoordinator(
     fun onSessionChanged(reloadActivePage: Boolean = true) {
         val activePage = _uiState.value.activeSocialPage
         val oldJob = cancelActiveReadInvalidating(invalidatePage = true)
-        val sessionGen = getSessionGeneration()
-        cachedSessionGeneration = sessionGen
-        favRemovalOutcomes.clear()
-        blacklistOutcomes.clear()
-        lastSignatureOutcome = null
-        lastFavCommitVersion = 0L
-        lastBlacklistCommitVersion = 0L
+        resetSessionCache(getSessionGeneration())
         _uiState.update {
             it.copy(
                 isLoadingSocial = false,
@@ -339,136 +546,64 @@ internal class AccountSocialCoordinator(
     }
 
     fun loadFavUsers() {
-        if (_uiState.value.activeSocialPage != SocialSubPage.FAV_USERS) return
-        val originPageGen = pageGeneration.get()
-        val originSessionGen = getSessionGeneration()
-        syncCacheWithSession(originSessionGen)
-        val oldJob = cancelActiveReadInvalidating(invalidatePage = false)
-        val originRequestGen = requestGeneration.get()
-        val readStartVersion = mutationVersion.get()
-        _uiState.update { state ->
-            if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-            else state.copy(
-                isLoadingSocial = true,
-                isMutatingSocial = hasInFlightWrite(originSessionGen, state.activeSocialPage),
-                socialError = null
-            )
-        }
-        oldJob?.cancel()
-        activeReadJob = scope.launch {
-            try {
-                val res = fetchFavUsers()
-                if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) return@launch
-                activeReadJob = null
+        launchSocialRead(
+            page = SocialSubPage.FAV_USERS,
+            loginErrorMessage = "请先登录后查看关注的坛友",
+            fallbackErrorMessage = "加载失败",
+            fetch = fetchFavUsers,
+            onResult = { ctx, res ->
                 val removedKeys = favRemovalOutcomes.entries
                     .filter { (_, outcome) ->
-                        outcome.sessionGeneration == originSessionGen && outcome.committedAt > readStartVersion
+                        outcome.sessionGeneration == ctx.sessionGen &&
+                            outcome.committedAt > ctx.readStartVersion
                     }
                     .map { it.key }
                     .toSet()
                 val resolved = if (removedKeys.isEmpty()) res else {
                     res.copy(users = res.users.filterNot { normalizeKey(it.username) in removedKeys })
                 }
-                _uiState.update { state ->
-                    if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                    else state.copy(
-                        favUsersPage = resolved,
-                        isLoadingSocial = false,
-                        isMutatingSocial = hasInFlightWrite(originSessionGen, state.activeSocialPage),
-                        socialError = null
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "需要通过 Cloudflare 验证")
-                    }
-                    if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                        onCloudflare(e.targetUrl)
-                    }
-                }
-            } catch (e: LoginRequiredException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "请先登录后查看关注的坛友")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = e.message ?: "加载失败")
-                    }
-                }
+                commitReadSuccess(ctx) { state -> state.copy(favUsersPage = resolved) }
             }
-        }
+        )
     }
 
     fun removeFavUser(user: SocialUserItem) {
-        if (_uiState.value.activeSocialPage != SocialSubPage.FAV_USERS) return
-        val originSessionGen = getSessionGeneration()
-        if (cachedSessionGeneration != originSessionGen) return
-        val current = _uiState.value.favUsersPage ?: return
-        val originPageGen = pageGeneration.get()
-        val originRequestGen = requestGeneration.get()
         val target = user.username.trim()
         val targetKey = normalizeKey(target)
-        if (targetKey.isEmpty()) return
-        if (hasInFlightWrite(originSessionGen, SocialSubPage.FAV_USERS)) return
-        if (hasInFlightWrite(originSessionGen, WriteKind.REMOVE_FAV_USER, targetKey)) return
-
-        val writeId = writeSeq.incrementAndGet()
+        var current: FavUsersPage? = null
+        val ctx = tryAcquireSocialWrite(
+            page = SocialSubPage.FAV_USERS,
+            kind = WriteKind.REMOVE_FAV_USER,
+            targetKey = targetKey,
+            hasTargetData = {
+                current = _uiState.value.favUsersPage
+                current != null
+            }
+        ) ?: return
+        val writePage = current ?: return
         val writeStartFavCommitVersion = lastFavCommitVersion
-        inFlightWrites.add(
-            InFlightWrite(
-                id = writeId,
-                sessionGeneration = originSessionGen,
-                page = SocialSubPage.FAV_USERS,
-                kind = WriteKind.REMOVE_FAV_USER,
-                targetKey = targetKey
-            )
-        )
-        _uiState.update { state ->
-            if (isCurrentPage(originPageGen, originSessionGen)) state.copy(isMutatingSocial = true)
-            else state
-        }
 
-        scope.launch {
-            try {
-                val updated = removeFavUser(current, user)
-                finishInFlight(writeId)
-                val sameSession = getSessionGeneration() == originSessionGen
+        launchSocialWrite(
+            ctx = ctx,
+            execute = { removeFavUser(writePage, user) },
+            onSuccess = { updated ->
                 var previousFavCommitVersion = lastFavCommitVersion
-                if (sameSession) {
+                if (getSessionGeneration() == ctx.sessionGen) {
                     val committedAt = mutationVersion.incrementAndGet()
                     previousFavCommitVersion = lastFavCommitVersion
                     lastFavCommitVersion = committedAt
-                    favRemovalOutcomes[targetKey] = FavRemovalOutcome(originSessionGen, committedAt)
+                    favRemovalOutcomes[targetKey] = FavRemovalOutcome(ctx.sessionGen, committedAt)
                     onRemoveFollowedAuthor(target)
                 }
-
-                val samePage = isCurrentPage(originPageGen, originSessionGen)
-                val canReplaceFullList = samePage &&
-                    requestGeneration.get() == originRequestGen &&
-                    writeStartFavCommitVersion == previousFavCommitVersion &&
-                    getSessionGeneration() == originSessionGen
-
-                _uiState.update { state ->
-                    val currentSessionGen = getSessionGeneration()
-                    if (currentSessionGen != originSessionGen) return@update state
-                    val sameActivePageType = state.activeSocialPage == SocialSubPage.FAV_USERS &&
-                        cachedSessionGeneration == originSessionGen
-                    if (!samePage && !sameActivePageType) return@update state
-
+                completeWriteState(ctx, "已取消关注 ${user.username}") { state, samePage ->
+                    val replaceAll = canReplaceFullList(
+                        ctx = ctx,
+                        samePage = samePage,
+                        writeStartCommitVersion = writeStartFavCommitVersion,
+                        previousCommitVersion = previousFavCommitVersion
+                    )
                     val nextFavPage = when {
-                        canReplaceFullList -> updated
+                        replaceAll -> updated
                         state.favUsersPage != null -> state.favUsersPage.copy(
                             users = state.favUsersPage.users.filterNot {
                                 normalizeKey(it.username) == targetKey
@@ -476,208 +611,72 @@ internal class AccountSocialCoordinator(
                         )
                         else -> state.favUsersPage
                     }
-                    state.copy(
-                        favUsersPage = nextFavPage,
-                        isMutatingSocial = hasInFlightWrite(currentSessionGen, state.activeSocialPage)
-                    )
+                    state.copy(favUsersPage = nextFavPage)
                 }
-                if (samePage && getSessionGeneration() == originSessionGen) {
-                    onSnack("已取消关注 ${user.username}")
-                }
-            } catch (e: CancellationException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.FAV_USERS)
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.FAV_USERS)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onCloudflare(e.targetUrl)
-                }
-            } catch (e: LoginRequiredException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.FAV_USERS)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onLoginRequired()
-                }
-            } catch (e: Exception) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.FAV_USERS)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onSnack("操作失败：${e.message}")
-                }
-            }
-        }
+            },
+            errorMessage = { e -> "操作失败：${e.message}" }
+        )
     }
 
     fun loadSignature() {
-        if (_uiState.value.activeSocialPage != SocialSubPage.SIGNATURE) return
-        val originPageGen = pageGeneration.get()
-        val originSessionGen = getSessionGeneration()
-        syncCacheWithSession(originSessionGen)
-        val oldJob = cancelActiveReadInvalidating(invalidatePage = false)
-        val originRequestGen = requestGeneration.get()
-        val readStartVersion = mutationVersion.get()
-        _uiState.update { state ->
-            if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-            else state.copy(
-                isLoadingSocial = true,
-                isMutatingSocial = hasInFlightWrite(originSessionGen, state.activeSocialPage),
-                socialError = null
-            )
-        }
-        oldJob?.cancel()
-        activeReadJob = scope.launch {
-            try {
-                val res = fetchSignaturePage()
-                if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) return@launch
-                activeReadJob = null
+        launchSocialRead(
+            page = SocialSubPage.SIGNATURE,
+            loginErrorMessage = "请先登录后编辑个性签名",
+            fallbackErrorMessage = "加载签名失败",
+            fetch = fetchSignaturePage,
+            onResult = { ctx, res ->
                 val committedOutcome = lastSignatureOutcome?.takeIf {
-                    it.sessionGeneration == originSessionGen && it.committedAt > readStartVersion
+                    it.sessionGeneration == ctx.sessionGen && it.committedAt > ctx.readStartVersion
                 }
                 val resolved = committedOutcome?.page ?: res
-                _uiState.update { state ->
-                    if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                    else state.copy(
-                        signaturePage = resolved,
-                        isLoadingSocial = false,
-                        isMutatingSocial = hasInFlightWrite(originSessionGen, state.activeSocialPage),
-                        socialError = null
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "需要通过 Cloudflare 验证")
-                    }
-                    if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                        onCloudflare(e.targetUrl)
-                    }
-                }
-            } catch (e: LoginRequiredException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "请先登录后编辑个性签名")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = e.message ?: "加载签名失败")
-                    }
-                }
+                commitReadSuccess(ctx) { state -> state.copy(signaturePage = resolved) }
             }
-        }
+        )
     }
 
     fun saveSignature(newText: String) {
-        if (_uiState.value.activeSocialPage != SocialSubPage.SIGNATURE) return
-        val originSessionGen = getSessionGeneration()
-        if (cachedSessionGeneration != originSessionGen) return
-        val current = _uiState.value.signaturePage ?: return
-        val originPageGen = pageGeneration.get()
-        if (hasInFlightWrite(originSessionGen, SocialSubPage.SIGNATURE)) return
+        var current: SignaturePage? = null
+        val ctx = tryAcquireSocialWrite(
+            page = SocialSubPage.SIGNATURE,
+            kind = WriteKind.SAVE_SIGNATURE,
+            targetKey = "signature",
+            hasTargetData = {
+                current = _uiState.value.signaturePage
+                current != null
+            },
+            checkTargetLock = false
+        ) ?: return
+        val writePage = current ?: return
 
-        val writeId = writeSeq.incrementAndGet()
-        inFlightWrites.add(
-            InFlightWrite(
-                id = writeId,
-                sessionGeneration = originSessionGen,
-                page = SocialSubPage.SIGNATURE,
-                kind = WriteKind.SAVE_SIGNATURE,
-                targetKey = "signature"
-            )
-        )
-        _uiState.update { state ->
-            if (isCurrentPage(originPageGen, originSessionGen)) state.copy(isMutatingSocial = true)
-            else state
-        }
-
-        scope.launch {
-            try {
-                val updated = saveSignature(current, newText)
-                finishInFlight(writeId)
-                val sameSession = getSessionGeneration() == originSessionGen
-                if (sameSession) {
+        launchSocialWrite(
+            ctx = ctx,
+            execute = { saveSignature(writePage, newText) },
+            onSuccess = { updated ->
+                if (getSessionGeneration() == ctx.sessionGen) {
                     val committedAt = mutationVersion.incrementAndGet()
-                    lastSignatureOutcome = SignatureOutcome(originSessionGen, committedAt, updated)
+                    lastSignatureOutcome = SignatureOutcome(ctx.sessionGen, committedAt, updated)
                 }
-
-                val samePage = isCurrentPage(originPageGen, originSessionGen)
-                _uiState.update { state ->
-                    val currentSessionGen = getSessionGeneration()
-                    if (currentSessionGen != originSessionGen) return@update state
-                    val sameActivePageType = state.activeSocialPage == SocialSubPage.SIGNATURE &&
-                        cachedSessionGeneration == originSessionGen
-                    if (!samePage && !sameActivePageType) return@update state
-                    state.copy(
-                        signaturePage = updated,
-                        isMutatingSocial = hasInFlightWrite(currentSessionGen, state.activeSocialPage)
-                    )
+                completeWriteState(ctx, "个性签名已保存") { state, _ ->
+                    state.copy(signaturePage = updated)
                 }
-                if (samePage && getSessionGeneration() == originSessionGen) {
-                    onSnack("个性签名已保存")
-                }
-            } catch (e: CancellationException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.SIGNATURE)
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.SIGNATURE)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onCloudflare(e.targetUrl)
-                }
-            } catch (e: LoginRequiredException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.SIGNATURE)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onLoginRequired()
-                }
-            } catch (e: Exception) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.SIGNATURE)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onSnack("保存失败：${e.message}")
-                }
-            }
-        }
+            },
+            errorMessage = { e -> "保存失败：${e.message}" }
+        )
     }
 
     fun loadBlacklist() {
         if (_uiState.value.activeSocialPage != SocialSubPage.BLACKLIST) return
-        val originPageGen = pageGeneration.get()
-        val originSessionGen = getSessionGeneration()
-        syncCacheWithSession(originSessionGen)
-        val oldJob = cancelActiveReadInvalidating(invalidatePage = false)
-        val originRequestGen = requestGeneration.get()
-        val readStartVersion = mutationVersion.get()
         val globalAtStart = getBlockedAuthors()
-        _uiState.update { state ->
-            if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-            else state.copy(
-                isLoadingSocial = true,
-                isMutatingSocial = hasInFlightWrite(originSessionGen, state.activeSocialPage),
-                socialError = null
-            )
-        }
-        oldJob?.cancel()
-        activeReadJob = scope.launch {
-            try {
-                val res = fetchBlacklistPage()
-                if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) return@launch
-                activeReadJob = null
+        launchSocialRead(
+            page = SocialSubPage.BLACKLIST,
+            loginErrorMessage = "请先登录后管理黑名单",
+            fallbackErrorMessage = "加载黑名单失败",
+            fetch = fetchBlacklistPage,
+            onResult = { ctx, res ->
                 val changedKeysAfterStart = blacklistOutcomes
                     .filter { (_, outcome) ->
-                        outcome.sessionGeneration == originSessionGen && outcome.committedAt > readStartVersion
+                        outcome.sessionGeneration == ctx.sessionGen &&
+                            outcome.committedAt > ctx.readStartVersion
                     }
                     .keys
                 val (mergedUsers, mergedGlobal) = mergeBlacklistSnapshot(
@@ -687,323 +686,123 @@ internal class AccountSocialCoordinator(
                     locallyChangedKeysAfterReadStart = changedKeysAfterStart
                 )
                 onSetBlockedAuthors(mergedGlobal)
-                _uiState.update { state ->
-                    if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                    else state.copy(
-                        blacklistPage = res.copy(users = mergedUsers),
-                        isLoadingSocial = false,
-                        isMutatingSocial = hasInFlightWrite(originSessionGen, state.activeSocialPage),
-                        socialError = null
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "需要通过 Cloudflare 验证")
-                    }
-                    if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                        onCloudflare(e.targetUrl)
-                    }
-                }
-            } catch (e: LoginRequiredException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "请先登录后管理黑名单")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = e.message ?: "加载黑名单失败")
-                    }
+                commitReadSuccess(ctx) { state ->
+                    state.copy(blacklistPage = res.copy(users = mergedUsers))
                 }
             }
-        }
+        )
+    }
+
+    private fun mutateBlacklistUser(
+        rawTarget: String,
+        kind: WriteKind,
+        execute: suspend (BlacklistPage, String) -> BlacklistPage,
+        onGlobalChange: (String) -> Unit,
+        mergeFallback: (BlacklistPage, String, String) -> BlacklistPage,
+        successSnack: String,
+        fallbackError: String
+    ) {
+        val target = rawTarget.trim()
+        val targetKey = normalizeKey(target)
+        var current: BlacklistPage? = null
+        val ctx = tryAcquireSocialWrite(
+            page = SocialSubPage.BLACKLIST,
+            kind = kind,
+            targetKey = targetKey,
+            hasTargetData = {
+                current = _uiState.value.blacklistPage
+                current != null
+            }
+        ) ?: return
+        val writePage = current ?: return
+        val globalAtStart = getBlockedAuthors()
+        val writeStartCommitVersion = lastBlacklistCommitVersion
+
+        launchSocialWrite(
+            ctx = ctx,
+            execute = { execute(writePage, target) },
+            onSuccess = { updated ->
+                var previousBlacklistCommitVersion = lastBlacklistCommitVersion
+                var globalChanged = false
+                if (getSessionGeneration() == ctx.sessionGen) {
+                    globalChanged = getBlockedAuthors() != globalAtStart
+                    val committedAt = mutationVersion.incrementAndGet()
+                    previousBlacklistCommitVersion = lastBlacklistCommitVersion
+                    lastBlacklistCommitVersion = committedAt
+                    blacklistOutcomes[targetKey] = BlacklistOutcome(
+                        sessionGeneration = ctx.sessionGen,
+                        committedAt = committedAt
+                    )
+                    onGlobalChange(target)
+                }
+                completeWriteState(ctx, successSnack) { state, samePage ->
+                    val replaceAll = canReplaceFullList(
+                        ctx = ctx,
+                        samePage = samePage,
+                        writeStartCommitVersion = writeStartCommitVersion,
+                        previousCommitVersion = previousBlacklistCommitVersion,
+                        globalChanged = globalChanged
+                    )
+                    val nextPage = when {
+                        replaceAll -> updated
+                        state.blacklistPage != null -> mergeFallback(state.blacklistPage, target, targetKey)
+                        else -> state.blacklistPage
+                    }
+                    state.copy(blacklistPage = nextPage)
+                }
+            },
+            errorMessage = { e -> e.message ?: fallbackError }
+        )
     }
 
     fun addBlacklistUser(username: String) {
-        if (_uiState.value.activeSocialPage != SocialSubPage.BLACKLIST) return
-        val originSessionGen = getSessionGeneration()
-        if (cachedSessionGeneration != originSessionGen) return
-        val current = _uiState.value.blacklistPage ?: return
-        val originPageGen = pageGeneration.get()
-        val originRequestGen = requestGeneration.get()
         val target = username.trim()
-        val targetKey = normalizeKey(target)
-        if (targetKey.isEmpty()) return
-        if (hasInFlightWrite(originSessionGen, SocialSubPage.BLACKLIST)) return
-        if (hasInFlightWrite(originSessionGen, WriteKind.ADD_BLACKLIST_USER, targetKey)) return
-
-        val writeId = writeSeq.incrementAndGet()
-        val globalAtStart = getBlockedAuthors()
-        val writeStartCommitVersion = lastBlacklistCommitVersion
-        inFlightWrites.add(
-            InFlightWrite(
-                id = writeId,
-                sessionGeneration = originSessionGen,
-                page = SocialSubPage.BLACKLIST,
-                kind = WriteKind.ADD_BLACKLIST_USER,
-                targetKey = targetKey
-            )
+        mutateBlacklistUser(
+            rawTarget = target,
+            kind = WriteKind.ADD_BLACKLIST_USER,
+            execute = { page, name -> addBlacklistUser(page, name) },
+            onGlobalChange = onAddBlockedAuthor,
+            mergeFallback = { page, name, key ->
+                val exists = page.users.any { normalizeKey(it.username) == key }
+                if (exists) page
+                else page.copy(
+                    users = page.users + SocialUserItem(
+                        username = name,
+                        subtitle = "已同步黑名单"
+                    )
+                )
+            },
+            successSnack = "已将 $target 加入黑名单",
+            fallbackError = "添加失败"
         )
-        _uiState.update { state ->
-            if (isCurrentPage(originPageGen, originSessionGen)) state.copy(isMutatingSocial = true)
-            else state
-        }
-
-        scope.launch {
-            try {
-                val updated = addBlacklistUser(current, target)
-                finishInFlight(writeId)
-                val sameSession = getSessionGeneration() == originSessionGen
-                var previousBlacklistCommitVersion = lastBlacklistCommitVersion
-                var globalChanged = false
-                if (sameSession) {
-                    globalChanged = getBlockedAuthors() != globalAtStart
-                    val committedAt = mutationVersion.incrementAndGet()
-                    previousBlacklistCommitVersion = lastBlacklistCommitVersion
-                    lastBlacklistCommitVersion = committedAt
-                    blacklistOutcomes[targetKey] = BlacklistOutcome(
-                        sessionGeneration = originSessionGen,
-                        committedAt = committedAt
-                    )
-                    onAddBlockedAuthor(target)
-                }
-
-                val samePage = isCurrentPage(originPageGen, originSessionGen)
-                val canReplaceFullList = samePage &&
-                    requestGeneration.get() == originRequestGen &&
-                    writeStartCommitVersion == previousBlacklistCommitVersion &&
-                    !globalChanged &&
-                    getSessionGeneration() == originSessionGen
-
-                _uiState.update { state ->
-                    val currentSessionGen = getSessionGeneration()
-                    if (currentSessionGen != originSessionGen) return@update state
-                    val sameActivePageType = state.activeSocialPage == SocialSubPage.BLACKLIST &&
-                        cachedSessionGeneration == originSessionGen
-                    if (!samePage && !sameActivePageType) return@update state
-
-                    val nextPage = when {
-                        canReplaceFullList -> updated
-                        state.blacklistPage != null -> {
-                            val exists = state.blacklistPage.users.any {
-                                normalizeKey(it.username) == targetKey
-                            }
-                            if (exists) state.blacklistPage
-                            else state.blacklistPage.copy(
-                                users = state.blacklistPage.users + SocialUserItem(
-                                    username = target,
-                                    subtitle = "已同步黑名单"
-                                )
-                            )
-                        }
-                        else -> state.blacklistPage
-                    }
-                    state.copy(
-                        blacklistPage = nextPage,
-                        isMutatingSocial = hasInFlightWrite(currentSessionGen, state.activeSocialPage)
-                    )
-                }
-                if (samePage && getSessionGeneration() == originSessionGen) {
-                    onSnack("已将 $target 加入黑名单")
-                }
-            } catch (e: CancellationException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onCloudflare(e.targetUrl)
-                }
-            } catch (e: LoginRequiredException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onLoginRequired()
-                }
-            } catch (e: Exception) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onSnack(e.message ?: "添加失败")
-                }
-            }
-        }
     }
 
     fun removeBlacklistUser(user: SocialUserItem) {
-        if (_uiState.value.activeSocialPage != SocialSubPage.BLACKLIST) return
-        val originSessionGen = getSessionGeneration()
-        if (cachedSessionGeneration != originSessionGen) return
-        val current = _uiState.value.blacklistPage ?: return
-        val originPageGen = pageGeneration.get()
-        val originRequestGen = requestGeneration.get()
-        val target = user.username.trim()
-        val targetKey = normalizeKey(target)
-        if (targetKey.isEmpty()) return
-        if (hasInFlightWrite(originSessionGen, SocialSubPage.BLACKLIST)) return
-        if (hasInFlightWrite(originSessionGen, WriteKind.REMOVE_BLACKLIST_USER, targetKey)) return
-
-        val writeId = writeSeq.incrementAndGet()
-        val globalAtStart = getBlockedAuthors()
-        val writeStartCommitVersion = lastBlacklistCommitVersion
-        inFlightWrites.add(
-            InFlightWrite(
-                id = writeId,
-                sessionGeneration = originSessionGen,
-                page = SocialSubPage.BLACKLIST,
-                kind = WriteKind.REMOVE_BLACKLIST_USER,
-                targetKey = targetKey
-            )
+        mutateBlacklistUser(
+            rawTarget = user.username,
+            kind = WriteKind.REMOVE_BLACKLIST_USER,
+            execute = { page, _ -> removeBlacklistUser(page, user) },
+            onGlobalChange = onRemoveBlockedAuthor,
+            mergeFallback = { page, _, key ->
+                page.copy(users = page.users.filterNot { normalizeKey(it.username) == key })
+            },
+            successSnack = "已将 ${user.username} 移出黑名单",
+            fallbackError = "移除失败"
         )
-        _uiState.update { state ->
-            if (isCurrentPage(originPageGen, originSessionGen)) state.copy(isMutatingSocial = true)
-            else state
-        }
-
-        scope.launch {
-            try {
-                val updated = removeBlacklistUser(current, user)
-                finishInFlight(writeId)
-                val sameSession = getSessionGeneration() == originSessionGen
-                var previousBlacklistCommitVersion = lastBlacklistCommitVersion
-                var globalChanged = false
-                if (sameSession) {
-                    globalChanged = getBlockedAuthors() != globalAtStart
-                    val committedAt = mutationVersion.incrementAndGet()
-                    previousBlacklistCommitVersion = lastBlacklistCommitVersion
-                    lastBlacklistCommitVersion = committedAt
-                    blacklistOutcomes[targetKey] = BlacklistOutcome(
-                        sessionGeneration = originSessionGen,
-                        committedAt = committedAt
-                    )
-                    onRemoveBlockedAuthor(target)
-                }
-
-                val samePage = isCurrentPage(originPageGen, originSessionGen)
-                val canReplaceFullList = samePage &&
-                    requestGeneration.get() == originRequestGen &&
-                    writeStartCommitVersion == previousBlacklistCommitVersion &&
-                    !globalChanged &&
-                    getSessionGeneration() == originSessionGen
-
-                _uiState.update { state ->
-                    val currentSessionGen = getSessionGeneration()
-                    if (currentSessionGen != originSessionGen) return@update state
-                    val sameActivePageType = state.activeSocialPage == SocialSubPage.BLACKLIST &&
-                        cachedSessionGeneration == originSessionGen
-                    if (!samePage && !sameActivePageType) return@update state
-
-                    val nextPage = when {
-                        canReplaceFullList -> updated
-                        state.blacklistPage != null -> state.blacklistPage.copy(
-                            users = state.blacklistPage.users.filterNot {
-                                normalizeKey(it.username) == targetKey
-                            }
-                        )
-                        else -> state.blacklistPage
-                    }
-                    state.copy(
-                        blacklistPage = nextPage,
-                        isMutatingSocial = hasInFlightWrite(currentSessionGen, state.activeSocialPage)
-                    )
-                }
-                if (samePage && getSessionGeneration() == originSessionGen) {
-                    onSnack("已将 ${user.username} 移出黑名单")
-                }
-            } catch (e: CancellationException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onCloudflare(e.targetUrl)
-                }
-            } catch (e: LoginRequiredException) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onLoginRequired()
-                }
-            } catch (e: Exception) {
-                finishInFlight(writeId)
-                updateMutatingFlagAfterWrite(originPageGen, originSessionGen, SocialSubPage.BLACKLIST)
-                if (isCurrentPage(originPageGen, originSessionGen)) {
-                    onSnack(e.message ?: "移除失败")
-                }
-            }
-        }
     }
 
     fun loadCommentedList(page: Int = 1) {
-        if (_uiState.value.activeSocialPage != SocialSubPage.COMMENTED) return
-        val originPageGen = pageGeneration.get()
-        val originSessionGen = getSessionGeneration()
-        syncCacheWithSession(originSessionGen)
-        val oldJob = cancelActiveReadInvalidating(invalidatePage = false)
-        val originRequestGen = requestGeneration.get()
-        _uiState.update { state ->
-            if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-            else state.copy(isLoadingSocial = true, isMutatingSocial = false, socialError = null)
-        }
-        oldJob?.cancel()
-        activeReadJob = scope.launch {
-            try {
-                val res = fetchCommentedList(page)
-                if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) return@launch
-                activeReadJob = null
-                _uiState.update { state ->
-                    if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                    else state.copy(
-                        commentedListPage = res,
-                        isLoadingSocial = false,
-                        isMutatingSocial = false,
-                        socialError = null
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "需要通过 Cloudflare 验证")
-                    }
-                    if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                        onCloudflare(e.targetUrl)
-                    }
-                }
-            } catch (e: LoginRequiredException) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = "请先登录后查看讨论记录")
-                    }
-                }
-            } catch (e: Exception) {
-                if (isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) {
-                    activeReadJob = null
-                    _uiState.update { state ->
-                        if (!isCurrentRequest(originPageGen, originRequestGen, originSessionGen)) state
-                        else state.copy(isLoadingSocial = false, socialError = e.message ?: "加载讨论记录失败")
-                    }
+        launchSocialRead(
+            page = SocialSubPage.COMMENTED,
+            loginErrorMessage = "请先登录后查看讨论记录",
+            fallbackErrorMessage = "加载讨论记录失败",
+            trackMutating = false,
+            fetch = { fetchCommentedList(page) },
+            onResult = { ctx, res ->
+                commitReadSuccess(ctx, trackMutating = false) { state ->
+                    state.copy(commentedListPage = res)
                 }
             }
-        }
+        )
     }
 }

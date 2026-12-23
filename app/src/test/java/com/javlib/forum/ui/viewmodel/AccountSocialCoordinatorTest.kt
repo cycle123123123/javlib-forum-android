@@ -654,4 +654,170 @@ class AccountSocialCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `in-flight addBlacklistUser converges on close and reopen without stale snack`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val addGate = CompletableDeferred<BlacklistPage>()
+            val reopenReadGate = CompletableDeferred<BlacklistPage>()
+            var addCalls = 0
+            var fetchCalls = 0
+
+            val h = Harness(
+                scope = scope,
+                fetchBlImpl = {
+                    if (++fetchCalls == 1) blPage("Bob")
+                    else reopenReadGate.await()
+                },
+                addBlImpl = { _, _ ->
+                    addCalls++
+                    addGate.await()
+                }
+            )
+
+            h.coordinator.openSocialPage(SocialSubPage.BLACKLIST)
+            h.coordinator.addBlacklistUser("Alice")
+            h.coordinator.addBlacklistUser("Alice")
+            h.coordinator.addBlacklistUser("Carol")
+            assertEquals(1, addCalls)
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+
+            // Close and reopen BLACKLIST while addBlacklistUser("Alice") is in flight
+            h.coordinator.closeSocialPage()
+            h.coordinator.openSocialPage(SocialSubPage.BLACKLIST)
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+            h.coordinator.addBlacklistUser("Alice")
+            assertEquals(1, addCalls)
+
+            // Write commits before reopened read returns stale [Bob]
+            addGate.complete(blPage("Bob", "Alice"))
+            assertEquals(setOf("Bob", "Alice"), h.blocked)
+            assertFalse(h.coordinator.uiState.value.isMutatingSocial)
+            assertTrue(h.coordinator.uiState.value.isLoadingSocial)
+            assertTrue(h.snacks.isEmpty())
+
+            // Reopened stale read must preserve Alice
+            reopenReadGate.complete(blPage("Bob"))
+            assertFalse(h.coordinator.uiState.value.isLoadingSocial)
+            assertEquals(setOf("Bob", "Alice"), h.blocked)
+            assertEquals(listOf("Bob", "Alice"), h.coordinator.uiState.value.blacklistPage?.users?.map { it.username })
+            assertTrue(h.snacks.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `in-flight removeBlacklistUser finishing after reopened read preserves server additions`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val removeGate = CompletableDeferred<BlacklistPage>()
+            var fetchCalls = 0
+            val h = Harness(
+                scope = scope,
+                fetchBlImpl = {
+                    if (++fetchCalls == 1) blPage("Alice", "Bob")
+                    else blPage("Alice", "Bob", "Dave")
+                },
+                removeBlImpl = { _, _ -> removeGate.await() }
+            )
+
+            h.coordinator.openSocialPage(SocialSubPage.BLACKLIST)
+            h.coordinator.removeBlacklistUser(user("Alice"))
+
+            h.coordinator.closeSocialPage()
+            h.coordinator.openSocialPage(SocialSubPage.BLACKLIST)
+            assertEquals(listOf("Alice", "Bob", "Dave"), h.coordinator.uiState.value.blacklistPage?.users?.map { it.username })
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+
+            // Stale write response misses Dave -> delta removal keeps Dave
+            removeGate.complete(blPage("Bob"))
+            assertEquals(listOf("Bob", "Dave"), h.coordinator.uiState.value.blacklistPage?.users?.map { it.username })
+            assertEquals(setOf("Bob", "Dave"), h.blocked)
+            assertFalse(h.coordinator.uiState.value.isMutatingSocial)
+            assertTrue(h.snacks.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `cancelled or failed write releases lock and clears mutating flag on reopened page`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val cancelGate = CompletableDeferred<FavUsersPage>()
+            var removeAttempt = 0
+            val h = Harness(
+                scope = scope,
+                fetchFavImpl = { favPage("Alice", "Bob") },
+                removeFavImpl = { page, u ->
+                    when (++removeAttempt) {
+                        1 -> cancelGate.await()
+                        2 -> throw IOException("network down")
+                        else -> page.copy(users = page.users.filterNot { it.username == u.username })
+                    }
+                }
+            )
+            h.followed.addAll(listOf("Alice", "Bob"))
+
+            h.coordinator.openSocialPage(SocialSubPage.FAV_USERS)
+            h.coordinator.removeFavUser(user("Alice"))
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+
+            // Close and reopen same page; first write is cancelled -> lock must clear with no snack
+            h.coordinator.closeSocialPage()
+            h.coordinator.openSocialPage(SocialSubPage.FAV_USERS)
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+            cancelGate.cancel()
+            assertFalse(h.coordinator.uiState.value.isMutatingSocial)
+            assertTrue(h.snacks.isEmpty())
+
+            // Second attempt fails normally -> shows snack and unlocks
+            h.coordinator.removeFavUser(user("Alice"))
+            assertEquals("操作失败：network down", h.snacks.last())
+            assertFalse(h.coordinator.uiState.value.isMutatingSocial)
+
+            // Third attempt succeeds
+            h.coordinator.removeFavUser(user("Alice"))
+            assertEquals(listOf("Bob"), h.coordinator.uiState.value.favUsersPage?.users?.map { it.username })
+            assertEquals("已取消关注 Alice", h.snacks.last())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `refresh during in-flight write keeps mutating flag until write finishes`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val saveGate = CompletableDeferred<SignaturePage>()
+            val readGate = CompletableDeferred<SignaturePage>()
+            var fetchCalls = 0
+            val h = Harness(
+                scope = scope,
+                fetchSigImpl = {
+                    if (++fetchCalls == 1) sigPage("v1")
+                    else readGate.await()
+                },
+                saveSigImpl = { _, _ -> saveGate.await() }
+            )
+
+            h.coordinator.openSocialPage(SocialSubPage.SIGNATURE)
+            h.coordinator.saveSignature("v2")
+            h.coordinator.loadSignature()
+            assertTrue(h.coordinator.uiState.value.isLoadingSocial)
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+
+            readGate.complete(sigPage("v1"))
+            assertFalse(h.coordinator.uiState.value.isLoadingSocial)
+            assertTrue(h.coordinator.uiState.value.isMutatingSocial)
+
+            saveGate.complete(sigPage("v2"))
+            assertFalse(h.coordinator.uiState.value.isMutatingSocial)
+            assertEquals("v2", h.coordinator.uiState.value.signaturePage?.currentSignature)
+        } finally {
+            scope.cancel()
+        }
+    }
 }
