@@ -35,17 +35,87 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.DefaultMirrors
+import com.javlib.forum.data.session.AccountAuthState
+import com.javlib.forum.data.session.AccountFailureKind
 import com.javlib.forum.data.session.AppSessionState
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
 import com.javlib.forum.ui.theme.IosHairline
 import com.javlib.forum.ui.viewmodel.SocialSubPage
 
+internal enum class AccountCardAction {
+    NONE,
+    LOGIN,
+    VERIFY_CF,
+    RETRY
+}
+
+internal data class AccountCardDisplay(
+    val statusText: String,
+    val statusState: AccountAuthState,
+    val avatarText: String,
+    val title: String,
+    val subtitle: String,
+    val actionLabel: String,
+    val actionType: AccountCardAction
+)
+
+internal fun resolveAccountCardDisplay(state: AppSessionState): AccountCardDisplay {
+    return when (state.accountAuthState) {
+        AccountAuthState.LOGGED_IN -> AccountCardDisplay(
+            statusText = "● 已登录",
+            statusState = AccountAuthState.LOGGED_IN,
+            avatarText = state.userProfile.username.take(2).uppercase(),
+            title = state.userProfile.username,
+            subtitle = state.userProfile.region,
+            actionLabel = "刷新过盾",
+            actionType = AccountCardAction.VERIFY_CF
+        )
+        AccountAuthState.CONFIRMING -> AccountCardDisplay(
+            statusText = "● 正在确认",
+            statusState = AccountAuthState.CONFIRMING,
+            avatarText = "…",
+            title = "正在确认登录状态",
+            subtitle = "正在校验 ${state.mirrorHost} 会话",
+            actionLabel = "确认中",
+            actionType = AccountCardAction.NONE
+        )
+        AccountAuthState.UNVERIFIED -> {
+            val isCf = state.accountFailureKind == AccountFailureKind.CLOUDFLARE
+            val subtitle = when (state.accountFailureKind) {
+                AccountFailureKind.CLOUDFLARE -> "需要完成 Cloudflare 安全验证"
+                AccountFailureKind.DNS -> "域名无法解析，暂无法确认登录状态"
+                AccountFailureKind.TIMEOUT -> "请求超时，暂无法确认登录状态"
+                AccountFailureKind.NETWORK, null -> "当前镜像暂时无法访问，暂无法确认"
+            }
+            AccountCardDisplay(
+                statusText = "● 暂无法确认",
+                statusState = AccountAuthState.UNVERIFIED,
+                avatarText = "?",
+                title = "暂无法确认登录状态",
+                subtitle = subtitle,
+                actionLabel = if (isCf) "过盾验证" else "重试",
+                actionType = if (isCf) AccountCardAction.VERIFY_CF else AccountCardAction.RETRY
+            )
+        }
+        AccountAuthState.LOGGED_OUT -> AccountCardDisplay(
+            statusText = "● 未登录",
+            statusState = AccountAuthState.LOGGED_OUT,
+            avatarText = state.userProfile.username.take(2).uppercase(),
+            title = state.userProfile.username,
+            subtitle = state.userProfile.region,
+            actionLabel = "登录",
+            actionType = AccountCardAction.LOGIN
+        )
+    }
+}
+
 @Composable
 fun AccountScreen(
     state: AppSessionState,
     onOpenLogin: () -> Unit,
     onOpenVerify: () -> Unit,
+    onRetryAccount: () -> Unit,
     onOpenSocial: (SocialSubPage) -> Unit,
     onSwitchMirror: (String) -> Unit,
     onSwitchLanguage: (String) -> Unit,
@@ -62,6 +132,17 @@ fun AccountScreen(
     var customMirrorInput by remember(state.mirrorHost) { mutableStateOf(state.mirrorHost) }
     var showRepoDialog by remember { mutableStateOf(false) }
     var repoInput by remember(state.githubRepo) { mutableStateOf(state.githubRepo) }
+    val cardDisplay = remember(
+        state.accountAuthState,
+        state.accountFailureKind,
+        state.mirrorHost,
+        state.userProfile
+    ) { resolveAccountCardDisplay(state) }
+    val statusColor = when (cardDisplay.statusState) {
+        AccountAuthState.LOGGED_IN -> IosColors.Green
+        AccountAuthState.CONFIRMING -> IosColors.Blue
+        AccountAuthState.UNVERIFIED, AccountAuthState.LOGGED_OUT -> IosColors.Orange
+    }
 
     Column(
         modifier = Modifier
@@ -83,8 +164,8 @@ fun AccountScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = if (state.userProfile.loggedIn) "● 已登录" else "● 未登录",
-                color = if (state.userProfile.loggedIn) IosColors.Green else IosColors.Orange,
+                text = cardDisplay.statusText,
+                color = statusColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -104,8 +185,13 @@ fun AccountScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                if (state.userProfile.loggedIn) onOpenVerify() else onOpenLogin()
+                            .clickable(enabled = cardDisplay.actionType != AccountCardAction.NONE) {
+                                when (cardDisplay.actionType) {
+                                    AccountCardAction.VERIFY_CF -> onOpenVerify()
+                                    AccountCardAction.LOGIN -> onOpenLogin()
+                                    AccountCardAction.RETRY -> onRetryAccount()
+                                    AccountCardAction.NONE -> Unit
+                                }
                             }
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -128,7 +214,7 @@ fun AccountScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = state.userProfile.username.take(2).uppercase(),
+                                    text = cardDisplay.avatarText,
                                     color = Color.White,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold
@@ -136,13 +222,13 @@ fun AccountScreen(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = state.userProfile.username,
+                                    text = cardDisplay.title,
                                     color = IosColors.Label,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = state.userProfile.region,
+                                    text = cardDisplay.subtitle,
                                     color = IosColors.Muted,
                                     fontSize = 12.sp
                                 )
@@ -152,12 +238,15 @@ fun AccountScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(IosColors.BlueSoft)
+                                .background(
+                                    if (cardDisplay.actionType == AccountCardAction.NONE) IosColors.Background
+                                    else IosColors.BlueSoft
+                                )
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = if (state.userProfile.loggedIn) "刷新过盾" else "登录",
-                                color = IosColors.Blue,
+                                text = cardDisplay.actionLabel,
+                                color = if (cardDisplay.actionType == AccountCardAction.NONE) IosColors.Muted else IosColors.Blue,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

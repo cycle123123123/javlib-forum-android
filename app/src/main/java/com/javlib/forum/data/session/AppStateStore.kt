@@ -3,6 +3,7 @@ package com.javlib.forum.data.session
 import android.content.Context
 import android.util.Log
 import com.javlib.forum.BuildConfig
+import com.javlib.forum.data.model.PrivateMessage
 import com.javlib.forum.data.model.SavedTopicRecord
 import com.javlib.forum.data.model.TopicDetailPage
 import com.javlib.forum.data.model.UserProfile
@@ -11,6 +12,7 @@ import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.network.ForumRepository
 import com.javlib.forum.data.network.ImageRequestPolicy
 import com.javlib.forum.data.network.SessionStore
+import com.javlib.forum.data.network.normalizeMirrorHost
 import com.javlib.forum.data.update.AppUpdater
 import com.javlib.forum.data.update.ReleaseInfo
 import kotlinx.coroutines.CancellationException
@@ -31,7 +33,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.jsoup.Jsoup
 import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class WebViewTask(
     val title: String,
@@ -61,12 +70,28 @@ data class AppUpdateState(
     val installError: String? = null
 )
 
+enum class AccountAuthState {
+    CONFIRMING,
+    LOGGED_IN,
+    LOGGED_OUT,
+    UNVERIFIED
+}
+
+enum class AccountFailureKind {
+    CLOUDFLARE,
+    DNS,
+    TIMEOUT,
+    NETWORK
+}
+
 data class AppSessionState(
     val mirrorHost: String = "www.f101w.com",
     val languagePath: String = "cn",
     val darkMode: Boolean = false,
     val textOnlyMode: Boolean = false,
     val userProfile: UserProfile = UserProfile(),
+    val accountAuthState: AccountAuthState = if (userProfile.loggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.LOGGED_OUT,
+    val accountFailureKind: AccountFailureKind? = null,
     val isLoadingAccount: Boolean = false,
     val bookmarks: List<SavedTopicRecord> = emptyList(),
     val history: List<SavedTopicRecord> = emptyList(),
@@ -111,7 +136,8 @@ class AppStateStore(
             autoCheckUpdate = sessionStore.autoCheckUpdate,
             rootSilentInstall = sessionStore.rootSilentInstall,
             autoSilentUpdate = sessionStore.autoSilentUpdate,
-            githubRepo = sessionStore.effectiveGithubRepo
+            githubRepo = sessionStore.effectiveGithubRepo,
+            accountAuthState = AccountAuthState.CONFIRMING
         )
     )
     val state: StateFlow<AppSessionState> = _state.asStateFlow()
@@ -120,49 +146,40 @@ class AppStateStore(
     private val _refreshEvents = MutableSharedFlow<SessionRefreshEvent>(extraBufferCapacity = 8)
     val refreshEvents: SharedFlow<SessionRefreshEvent> = _refreshEvents.asSharedFlow()
 
-    private var unreadPmJob: Job? = null
+    private val accountCoordinator = AccountSessionCoordinator(
+        scope = scope,
+        stateFlow = _state,
+        fetchAccountProfile = { repository.fetchAccountProfile() },
+        fetchInboxMessages = { repository.fetchPrivateMessages(outbox = false) },
+        onLogDebug = { msg -> Log.d("JavLibForum", msg) },
+        onLogWarn = { msg, err -> if (err != null) Log.w("JavLibForum", msg, err) else Log.w("JavLibForum", msg) },
+        onFetchedAccountIdentityChanged = {
+            _refreshEvents.tryEmit(
+                SessionRefreshEvent(refreshFeedOrTopic = false, refreshAccount = false, refreshPm = true)
+            )
+        }
+    )
     private var bookmarkCheckJob: Job? = null
+    private val bookmarkCheckGeneration = AtomicLong(0L)
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
 
+    fun currentSessionGeneration(): Long = accountCoordinator.currentSessionGeneration()
+
     fun loadAccountProfile() {
-        scope.launch {
-            _state.update { it.copy(isLoadingAccount = true) }
-            try {
-                val profile = repository.fetchAccountProfile()
-                Log.d("JavLibForum", "loadAccountProfile success: loggedIn=${profile.loggedIn}, user=${profile.username}")
-                _state.update { it.copy(userProfile = profile, isLoadingAccount = false) }
-                if (profile.loggedIn) {
-                    refreshUnreadPmCountSilently()
-                } else {
-                    setUnreadPmCount(0)
-                }
-            } catch (e: CloudflareChallengeException) {
-                Log.w("JavLibForum", "loadAccountProfile hit CF: ${e.targetUrl}")
-                _state.update { it.copy(isLoadingAccount = false) }
-            } catch (e: Exception) {
-                Log.w("JavLibForum", "loadAccountProfile error: ${e.message}", e)
-                _state.update { it.copy(isLoadingAccount = false) }
-            }
-        }
+        accountCoordinator.loadAccountProfile()
     }
 
     fun setUnreadPmCount(count: Int) {
-        _state.update { it.copy(unreadPmCount = count.coerceAtLeast(0)) }
+        accountCoordinator.setUnreadPmCount(count)
+    }
+
+    fun setUnreadPmCount(count: Int, expectedSessionGeneration: Long) {
+        accountCoordinator.setUnreadPmCount(count, expectedSessionGeneration)
     }
 
     fun refreshUnreadPmCountSilently() {
-        unreadPmJob?.cancel()
-        unreadPmJob = scope.launch {
-            try {
-                val list = repository.fetchPrivateMessages(outbox = false)
-                _state.update { it.copy(unreadPmCount = list.count { pm -> pm.unread }) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Silent background badge refresh: never pop login or CF modals automatically
-            }
-        }
+        accountCoordinator.refreshUnreadPmCountSilently()
     }
 
     private fun persistHistoryAsync(list: List<SavedTopicRecord>) {
@@ -309,69 +326,16 @@ class AppStateStore(
         }
         bookmarkCheckJob?.cancel()
         bookmarkCheckJob = scope.launch {
-            val targets = currentBookmarks.take(15)
-            var foundUpdates = 0
-            val updatedMap = HashMap<Int, SavedTopicRecord>(targets.size)
-            _state.update {
-                it.copy(
-                    isCheckingBookmarks = true,
-                    bookmarkCheckProgress = "0/${targets.size}"
-                )
-            }
-            try {
-                for ((idx, rec) in targets.withIndex()) {
-                    _state.update {
-                        it.copy(bookmarkCheckProgress = "${idx + 1}/${targets.size}")
-                    }
-                    val targetPage = rec.lastKnownTotalPages.coerceAtLeast(rec.lastPage)
-                    val detail = try {
-                        repository.fetchTopicDetail(rec.topicId, rec.boardId, targetPage)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: CloudflareChallengeException) {
-                        _state.update { it.copy(isCheckingBookmarks = false, bookmarkCheckProgress = "") }
-                        openCloudflareWebView(e.targetUrl)
-                        return@launch
-                    } catch (_: Exception) {
-                        continue
-                    }
-
-                    val newTotalPages = detail.totalPages.coerceAtLeast(1)
-                    val newPostCount = detail.posts.size
-                    val hasNew = newTotalPages > rec.lastKnownTotalPages ||
-                        (newTotalPages == rec.lastKnownTotalPages && rec.lastKnownPostCount > 0 && newPostCount > rec.lastKnownPostCount)
-                    if (hasNew) foundUpdates++
-
-                    updatedMap[rec.topicId] = rec.copy(
-                        latestTotalPages = newTotalPages,
-                        latestPostCount = newPostCount,
-                        hasUpdate = hasNew || rec.hasUpdate
-                    )
-                    if (idx < targets.lastIndex) {
-                        delay(250L)
-                    }
-                }
-
-                var toSave: List<SavedTopicRecord>? = null
-                _state.update { s ->
-                    val merged = s.bookmarks.map { item -> updatedMap[item.topicId] ?: item }
-                    toSave = merged
-                    s.copy(
-                        bookmarks = merged,
-                        isCheckingBookmarks = false,
-                        bookmarkCheckProgress = "",
-                        snackMessage = if (foundUpdates > 0) {
-                            "检查完成：发现 $foundUpdates 篇收藏贴有新回复"
-                        } else {
-                            "检查完成：所有收藏贴均为最新"
-                        }
-                    )
-                }
-                toSave?.let(::persistBookmarksAsync)
-            } catch (e: CancellationException) {
-                _state.update { it.copy(isCheckingBookmarks = false, bookmarkCheckProgress = "") }
-                throw e
-            }
+            runBookmarkUpdatesCheck(
+                stateFlow = _state,
+                generationCounter = bookmarkCheckGeneration,
+                fetchDetail = { rec, targetPage ->
+                    repository.fetchTopicDetail(rec.topicId, rec.boardId, targetPage)
+                },
+                onCloudflare = ::openCloudflareWebView,
+                onPersist = ::persistBookmarksAsync,
+                delayMs = 250L
+            )
         }
     }
 
@@ -407,15 +371,18 @@ class AppStateStore(
     }
 
     fun switchMirror(host: String) {
-        sessionStore.mirrorHost = host
+        val nextHost = normalizeMirrorHost(host)
+        val currentHost = normalizeMirrorHost(sessionStore.mirrorHost)
+        if (nextHost == currentHost) return
+
+        sessionStore.mirrorHost = nextHost
         repository.onMirrorOrSessionChanged()
-        _state.update {
-            it.copy(
-                mirrorHost = sessionStore.mirrorHost,
-                snackMessage = "已切换镜像节点：${sessionStore.mirrorHost}"
+        accountCoordinator.beginMirrorSwitchAndLoadAccount { s ->
+            s.copy(
+                mirrorHost = nextHost,
+                snackMessage = "已切换镜像节点：$nextHost"
             )
         }
-        loadAccountProfile()
         _refreshEvents.tryEmit(
             SessionRefreshEvent(refreshFeedOrTopic = true, refreshAccount = false, refreshPm = true)
         )
@@ -424,6 +391,7 @@ class AppStateStore(
     fun switchLanguage(lang: String) {
         sessionStore.languagePath = lang
         repository.onMirrorOrSessionChanged()
+        accountCoordinator.invalidateAndCancelPending(clearUnreadBadge = true)
         _state.update {
             it.copy(
                 languagePath = lang,
@@ -485,40 +453,78 @@ class AppStateStore(
         }
     }
 
-    fun closeWebViewTask(message: String? = null, capturedAccountHtml: String? = null) {
+    fun closeWebViewTask(
+        message: String? = null,
+        capturedAccountHtml: String? = null,
+        finalUrl: String? = null
+    ) {
         val task = _state.value.webViewTask
-        val isMirrorTask = task == null ||
+        val currentMirror = sessionStore.mirrorHost
+        val isMirrorTask = task != null && (
             task.refreshOnClose ||
-            ImageRequestPolicy.isMirrorHost(task.url, sessionStore.mirrorHost)
+                task.autoCloseOnLogin ||
+                task.autoCloseOnCloudflarePass ||
+                ImageRequestPolicy.isMirrorHost(task.url, currentMirror) ||
+                (!finalUrl.isNullOrBlank() && ImageRequestPolicy.isMirrorHost(finalUrl, currentMirror))
+            )
         if (isMirrorTask) {
-            sessionStore.syncFromWebView(task?.url ?: sessionStore.baseLangUrl)
+            val syncUrl = finalUrl?.takeIf { ImageRequestPolicy.isMirrorHost(it, currentMirror) }
+                ?: task?.url?.takeIf { ImageRequestPolicy.isMirrorHost(it, currentMirror) }
+                ?: sessionStore.baseLangUrl
+            sessionStore.syncFromWebView(syncUrl)
             repository.onMirrorOrSessionChanged()
         }
 
         val immediateProfile = capturedAccountHtml?.let { html ->
-            runCatching { ForumParser.parseAccountProfile(html) }.getOrNull()
-        }?.takeIf { it.loggedIn }
-
-        _state.update {
-            it.copy(
-                webViewTask = null,
-                userProfile = immediateProfile ?: it.userProfile,
-                snackMessage = message ?: it.snackMessage
-            )
+            parseCapturedAccountProfile(html, finalUrl ?: task?.url.orEmpty(), currentMirror)
         }
-        if (task?.refreshOnClose == true) {
-            if (immediateProfile == null) {
-                loadAccountProfile()
-            } else if (immediateProfile.loggedIn) {
-                refreshUnreadPmCountSilently()
+
+        val isAccountAuthTask = task != null && (
+            task.autoCloseOnLogin ||
+                isAccountAuthMirrorUrl(task.url, currentMirror) ||
+                (!finalUrl.isNullOrBlank() && isAccountAuthMirrorUrl(finalUrl, currentMirror))
+            )
+        val shouldRefreshSession = immediateProfile != null ||
+            task?.refreshOnClose == true ||
+            task?.autoCloseOnCloudflarePass == true ||
+            isAccountAuthTask
+
+        if (shouldRefreshSession) {
+            if (immediateProfile != null) {
+                accountCoordinator.applyImmediateLoginProfile(
+                    profile = immediateProfile,
+                    clearUnreadBadge = task?.autoCloseOnLogin == true,
+                    updateState = { s ->
+                        s.copy(
+                            webViewTask = null,
+                            snackMessage = message ?: s.snackMessage
+                        )
+                    }
+                )
+            } else {
+                accountCoordinator.invalidateAndCancelPending(clearUnreadBadge = isAccountAuthTask)
+                _state.update {
+                    it.copy(
+                        webViewTask = null,
+                        snackMessage = message ?: it.snackMessage
+                    )
+                }
+                accountCoordinator.loadAccountProfile()
             }
             _refreshEvents.tryEmit(
                 SessionRefreshEvent(
                     refreshFeedOrTopic = true,
-                    refreshAccount = immediateProfile == null,
+                    refreshAccount = false,
                     refreshPm = true
                 )
             )
+        } else {
+            _state.update {
+                it.copy(
+                    webViewTask = null,
+                    snackMessage = message ?: it.snackMessage
+                )
+            }
         }
     }
 
@@ -567,7 +573,7 @@ class AppStateStore(
                 it.copy(updateState = it.updateState.copy(isChecking = true, installError = null))
             }
             try {
-                val release = AppUpdater.fetchLatestRelease(repository.httpClient, repo)
+                val release = AppUpdater.fetchLatestRelease(AppUpdater.updaterHttpClient, repo)
                 if (release == null) {
                     _state.update {
                         it.copy(updateState = it.updateState.copy(isChecking = false, availableRelease = null))
@@ -638,7 +644,7 @@ class AppStateStore(
             try {
                 val dest = File(File(appContext.cacheDir, "updates"), "javlib-forum-update.apk")
                 val file = AppUpdater.downloadApk(
-                    httpClient = repository.httpClient,
+                    httpClient = AppUpdater.updaterHttpClient,
                     apkUrl = release.apkUrl,
                     destFile = dest
                 ) { downloaded, total ->
@@ -657,6 +663,12 @@ class AppStateStore(
                             )
                         )
                     }
+                }
+
+                val verification = AppUpdater.verifyDownloadedApk(appContext, file)
+                if (!verification.valid) {
+                    runCatching { if (file.exists()) file.delete() }
+                    throw IOException(verification.errorMessage ?: "安装包校验失败")
                 }
 
                 if (_state.value.rootSilentInstall) {
@@ -719,5 +731,553 @@ class AppStateStore(
                 }
             }
         }
+    }
+}
+
+internal fun isAccountAuthMirrorUrl(url: String, mirrorHost: String): Boolean {
+    if (!ImageRequestPolicy.isMirrorHost(url, mirrorHost)) return false
+    val path = runCatching { URI(url.trim()).path.orEmpty().lowercase(Locale.ROOT) }
+        .getOrDefault("")
+    val fileName = path.substringAfterLast('/')
+    return fileName == "myaccount.php" ||
+        fileName == "logout.php" ||
+        fileName == "login.php" ||
+        fileName == "register.php"
+}
+
+internal fun parseCapturedAccountProfile(html: String, url: String, mirrorHost: String): UserProfile? {
+    if (!ImageRequestPolicy.isMirrorHost(url, mirrorHost)) return null
+    if (Jsoup.parse(html).selectFirst("#userinfo td") == null) return null
+    return ForumParser.parseAccountProfile(html, url).takeIf { it.loggedIn }
+}
+
+internal fun classifyAccountFailure(error: Throwable): AccountFailureKind {
+    if (error is CloudflareChallengeException) return AccountFailureKind.CLOUDFLARE
+    var cur: Throwable? = error
+    while (cur != null) {
+        if (cur is UnknownHostException) return AccountFailureKind.DNS
+        if (cur is SocketTimeoutException) return AccountFailureKind.TIMEOUT
+        val msg = cur.message.orEmpty().lowercase(Locale.ROOT)
+        if (msg.contains("err_name_not_resolved") || msg.contains("unknownhost") || msg.contains("unable to resolve host")) {
+            return AccountFailureKind.DNS
+        }
+        if (msg.contains("超时") || msg.contains("timed out") || msg.contains("timeout")) {
+            return AccountFailureKind.TIMEOUT
+        }
+        cur = cur.cause
+    }
+    return AccountFailureKind.NETWORK
+}
+
+internal class AccountSessionCoordinator(
+    private val scope: CoroutineScope,
+    private val stateFlow: MutableStateFlow<AppSessionState>,
+    private val fetchAccountProfile: suspend () -> UserProfile,
+    private val fetchInboxMessages: suspend () -> List<PrivateMessage>,
+    private val onLogDebug: (String) -> Unit = {},
+    private val onLogWarn: (String, Throwable?) -> Unit = { _, _ -> },
+    private val onFetchedAccountIdentityChanged: () -> Unit = {}
+) {
+    private val lock = Any()
+    private val sessionGeneration = AtomicLong(0L)
+    private val accountGeneration = AtomicLong(0L)
+    private val unreadGeneration = AtomicLong(0L)
+
+    private var accountJob: Job? = null
+    private var unreadPmJob: Job? = null
+
+    fun currentSessionGeneration(): Long = sessionGeneration.get()
+
+    private fun hasAccountIdentityChanged(prev: UserProfile, next: UserProfile): Boolean {
+        if (prev.loggedIn != next.loggedIn) return true
+        return next.loggedIn && !prev.username.equals(next.username, ignoreCase = true)
+    }
+
+    private fun isCurrentAccountLocked(originSessionGen: Long, originAccountGen: Long): Boolean =
+        sessionGeneration.get() == originSessionGen && accountGeneration.get() == originAccountGen
+
+    private fun isCurrentUnreadLocked(originSessionGen: Long, originUnreadGen: Long): Boolean =
+        sessionGeneration.get() == originSessionGen && unreadGeneration.get() == originUnreadGen
+
+    /**
+     * Invalidates in-flight account and silent unread PM requests BEFORE cancelling them,
+     * so stale responses, errors, or cancellations cannot write state or clear loading.
+     */
+    fun invalidateAndCancelPending(clearUnreadBadge: Boolean = false): Long {
+        val nextSessionGen: Long
+        val oldAccountJob: Job?
+        val oldUnreadJob: Job?
+        synchronized(lock) {
+            nextSessionGen = sessionGeneration.incrementAndGet()
+            accountGeneration.incrementAndGet()
+            unreadGeneration.incrementAndGet()
+            oldAccountJob = accountJob
+            oldUnreadJob = unreadPmJob
+            accountJob = null
+            unreadPmJob = null
+            if (clearUnreadBadge) {
+                stateFlow.update { it.copy(unreadPmCount = 0) }
+            }
+        }
+        oldAccountJob?.cancel()
+        oldUnreadJob?.cancel()
+        return nextSessionGen
+    }
+
+    private fun invalidateAndCancelUnreadOnly(expectedSessionGen: Long, clearUnreadBadge: Boolean) {
+        val oldUnreadJob: Job?
+        synchronized(lock) {
+            if (sessionGeneration.get() != expectedSessionGen) return
+            unreadGeneration.incrementAndGet()
+            oldUnreadJob = unreadPmJob
+            unreadPmJob = null
+            if (clearUnreadBadge) {
+                stateFlow.update { s ->
+                    if (sessionGeneration.get() != expectedSessionGen) s
+                    else s.copy(unreadPmCount = 0)
+                }
+            }
+        }
+        oldUnreadJob?.cancel()
+    }
+
+    /**
+     * Atomically invalidates the previous mirror's profile & unread badge in a single observable
+     * state update, marks account verification as CONFIRMING, cancels pending requests, and starts
+     * loading the new mirror's account profile.
+     */
+    fun beginMirrorSwitchAndLoadAccount(
+        updateState: (AppSessionState) -> AppSessionState = { it }
+    ): Long {
+        val nextSessionGen: Long
+        val nextAccountGen: Long
+        val oldAccountJob: Job?
+        val oldUnreadJob: Job?
+        synchronized(lock) {
+            nextSessionGen = sessionGeneration.incrementAndGet()
+            nextAccountGen = accountGeneration.incrementAndGet()
+            unreadGeneration.incrementAndGet()
+            oldAccountJob = accountJob
+            oldUnreadJob = unreadPmJob
+            accountJob = null
+            unreadPmJob = null
+            stateFlow.update { s ->
+                updateState(s).copy(
+                    userProfile = UserProfile(),
+                    accountAuthState = AccountAuthState.CONFIRMING,
+                    accountFailureKind = null,
+                    isLoadingAccount = true,
+                    unreadPmCount = 0
+                )
+            }
+        }
+        oldAccountJob?.cancel()
+        oldUnreadJob?.cancel()
+        launchAccountFetch(originSessionGen = nextSessionGen, originAccountGen = nextAccountGen)
+        return nextSessionGen
+    }
+
+    fun loadAccountProfile() {
+        val originAccountGen: Long
+        val originSessionGen: Long
+        val oldAccountJob: Job?
+        synchronized(lock) {
+            originAccountGen = accountGeneration.incrementAndGet()
+            originSessionGen = sessionGeneration.get()
+            oldAccountJob = accountJob
+            accountJob = null
+            stateFlow.update { s ->
+                if (!isCurrentAccountLocked(originSessionGen, originAccountGen)) s
+                else {
+                    val keepVerifiedLoggedIn = s.userProfile.loggedIn && s.accountAuthState == AccountAuthState.LOGGED_IN
+                    s.copy(
+                        isLoadingAccount = true,
+                        accountAuthState = if (keepVerifiedLoggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.CONFIRMING,
+                        accountFailureKind = if (keepVerifiedLoggedIn) s.accountFailureKind else null
+                    )
+                }
+            }
+        }
+        oldAccountJob?.cancel()
+        launchAccountFetch(originSessionGen = originSessionGen, originAccountGen = originAccountGen)
+    }
+
+    private fun launchAccountFetch(originSessionGen: Long, originAccountGen: Long) {
+        val job = scope.launch {
+            try {
+                val profile = fetchAccountProfile()
+                var shouldContinue = false
+                var identityChanged = false
+                var effectiveSessionGen = originSessionGen
+                var oldUnreadJob: Job? = null
+
+                synchronized(lock) {
+                    if (isCurrentAccountLocked(originSessionGen, originAccountGen)) {
+                        shouldContinue = true
+                        accountJob = null
+                        val prevProfile = stateFlow.value.userProfile
+                        identityChanged = hasAccountIdentityChanged(prevProfile, profile)
+                        if (identityChanged) {
+                            effectiveSessionGen = sessionGeneration.incrementAndGet()
+                            unreadGeneration.incrementAndGet()
+                            oldUnreadJob = unreadPmJob
+                            unreadPmJob = null
+                        } else if (!profile.loggedIn) {
+                            unreadGeneration.incrementAndGet()
+                            oldUnreadJob = unreadPmJob
+                            unreadPmJob = null
+                        }
+                        val clearUnread = !profile.loggedIn || identityChanged
+                        stateFlow.update { s ->
+                            s.copy(
+                                userProfile = profile,
+                                accountAuthState = if (profile.loggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.LOGGED_OUT,
+                                accountFailureKind = null,
+                                isLoadingAccount = false,
+                                unreadPmCount = if (clearUnread) 0 else s.unreadPmCount
+                            )
+                        }
+                    }
+                }
+                if (!shouldContinue) return@launch
+
+                onLogDebug("loadAccountProfile success: loggedIn=${profile.loggedIn}, user=${profile.username}")
+                oldUnreadJob?.cancel()
+                if (identityChanged) {
+                    onFetchedAccountIdentityChanged()
+                }
+
+                if (profile.loggedIn) {
+                    refreshUnreadPmCountSilently(expectedSessionGen = effectiveSessionGen, clearBadge = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                var logCf = false
+                synchronized(lock) {
+                    if (isCurrentAccountLocked(originSessionGen, originAccountGen)) {
+                        accountJob = null
+                        logCf = true
+                        stateFlow.update { s ->
+                            val keepVerifiedLoggedIn = s.userProfile.loggedIn && s.accountAuthState == AccountAuthState.LOGGED_IN
+                            s.copy(
+                                isLoadingAccount = false,
+                                accountAuthState = if (keepVerifiedLoggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.UNVERIFIED,
+                                accountFailureKind = if (keepVerifiedLoggedIn) s.accountFailureKind else AccountFailureKind.CLOUDFLARE
+                            )
+                        }
+                    }
+                }
+                if (logCf) {
+                    onLogWarn("loadAccountProfile hit CF: ${e.targetUrl}", null)
+                }
+            } catch (e: Exception) {
+                var logErr = false
+                val failureKind = classifyAccountFailure(e)
+                synchronized(lock) {
+                    if (isCurrentAccountLocked(originSessionGen, originAccountGen)) {
+                        accountJob = null
+                        logErr = true
+                        stateFlow.update { s ->
+                            val keepVerifiedLoggedIn = s.userProfile.loggedIn && s.accountAuthState == AccountAuthState.LOGGED_IN
+                            s.copy(
+                                isLoadingAccount = false,
+                                accountAuthState = if (keepVerifiedLoggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.UNVERIFIED,
+                                accountFailureKind = if (keepVerifiedLoggedIn) s.accountFailureKind else failureKind
+                            )
+                        }
+                    }
+                }
+                if (logErr) {
+                    onLogWarn("loadAccountProfile error: ${e.message}", e)
+                }
+            }
+        }
+        var shouldCancelNew = false
+        synchronized(lock) {
+            if (isCurrentAccountLocked(originSessionGen, originAccountGen) && job.isActive) {
+                accountJob = job
+            } else if (job.isActive) {
+                shouldCancelNew = true
+            }
+        }
+        if (shouldCancelNew) {
+            job.cancel()
+        }
+    }
+
+    fun applyImmediateLoginProfile(
+        profile: UserProfile,
+        clearUnreadBadge: Boolean = false,
+        updateState: (AppSessionState) -> AppSessionState = { it }
+    ): Long {
+        val nextSessionGen: Long
+        val oldAccountJob: Job?
+        val oldUnreadJob: Job?
+        synchronized(lock) {
+            nextSessionGen = sessionGeneration.incrementAndGet()
+            accountGeneration.incrementAndGet()
+            unreadGeneration.incrementAndGet()
+            oldAccountJob = accountJob
+            oldUnreadJob = unreadPmJob
+            accountJob = null
+            unreadPmJob = null
+            stateFlow.update { s ->
+                val clearUnread = clearUnreadBadge || hasAccountIdentityChanged(s.userProfile, profile)
+                updateState(s).copy(
+                    userProfile = profile,
+                    accountAuthState = if (profile.loggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.LOGGED_OUT,
+                    accountFailureKind = null,
+                    isLoadingAccount = false,
+                    unreadPmCount = if (clearUnread) 0 else s.unreadPmCount
+                )
+            }
+        }
+        oldAccountJob?.cancel()
+        oldUnreadJob?.cancel()
+        if (profile.loggedIn) {
+            refreshUnreadPmCountSilently(expectedSessionGen = nextSessionGen, clearBadge = false)
+        } else {
+            invalidateAndCancelUnreadOnly(expectedSessionGen = nextSessionGen, clearUnreadBadge = true)
+        }
+        return nextSessionGen
+    }
+
+    fun setUnreadPmCount(count: Int, expectedSessionGen: Long = sessionGeneration.get()) {
+        val oldUnreadJob: Job?
+        synchronized(lock) {
+            if (sessionGeneration.get() != expectedSessionGen) return
+            unreadGeneration.incrementAndGet()
+            oldUnreadJob = unreadPmJob
+            unreadPmJob = null
+            stateFlow.update { s ->
+                if (sessionGeneration.get() != expectedSessionGen) s
+                else s.copy(unreadPmCount = count.coerceAtLeast(0))
+            }
+        }
+        oldUnreadJob?.cancel()
+    }
+
+    fun refreshUnreadPmCountSilently(
+        expectedSessionGen: Long = sessionGeneration.get(),
+        clearBadge: Boolean = false
+    ) {
+        val originUnreadGen: Long
+        val oldUnreadJob: Job?
+        synchronized(lock) {
+            if (sessionGeneration.get() != expectedSessionGen) return
+            originUnreadGen = unreadGeneration.incrementAndGet()
+            oldUnreadJob = unreadPmJob
+            unreadPmJob = null
+            if (clearBadge) {
+                stateFlow.update { s ->
+                    if (!isCurrentUnreadLocked(expectedSessionGen, originUnreadGen)) s
+                    else s.copy(unreadPmCount = 0)
+                }
+            }
+        }
+        oldUnreadJob?.cancel()
+
+        val job = scope.launch {
+            try {
+                val list = fetchInboxMessages()
+                synchronized(lock) {
+                    if (isCurrentUnreadLocked(expectedSessionGen, originUnreadGen)) {
+                        unreadPmJob = null
+                        stateFlow.update { it.copy(unreadPmCount = list.count { pm -> pm.unread }) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                synchronized(lock) {
+                    if (isCurrentUnreadLocked(expectedSessionGen, originUnreadGen)) {
+                        unreadPmJob = null
+                    }
+                }
+                // Silent background badge refresh: never pop login or CF modals automatically
+            }
+        }
+        var shouldCancelNew = false
+        synchronized(lock) {
+            if (isCurrentUnreadLocked(expectedSessionGen, originUnreadGen) && job.isActive) {
+                unreadPmJob = job
+            } else if (job.isActive) {
+                shouldCancelNew = true
+            }
+        }
+        if (shouldCancelNew) {
+            job.cancel()
+        }
+    }
+}
+
+internal data class BookmarkCheckResultEntry(
+    val snapshot: SavedTopicRecord,
+    val latestTotalPages: Int,
+    val latestPostCount: Int,
+    val hasNew: Boolean
+)
+
+internal data class BookmarkMergeResult(
+    val bookmarks: List<SavedTopicRecord>,
+    val foundUpdates: Int,
+    val skippedStaleCount: Int
+)
+
+internal fun mergeBookmarkCheckResults(
+    currentBookmarks: List<SavedTopicRecord>,
+    resultsByTopicId: Map<Int, BookmarkCheckResultEntry>
+): BookmarkMergeResult {
+    var mergedNewCount = 0
+    var skippedStaleCount = 0
+    val merged = currentBookmarks.map { item ->
+        val entry = resultsByTopicId[item.topicId]
+        if (entry != null) {
+            if (item == entry.snapshot) {
+                if (entry.hasNew) mergedNewCount++
+                item.copy(
+                    latestTotalPages = entry.latestTotalPages,
+                    latestPostCount = entry.latestPostCount,
+                    hasUpdate = entry.hasNew || item.hasUpdate
+                )
+            } else {
+                skippedStaleCount++
+                item
+            }
+        } else {
+            item
+        }
+    }
+    return BookmarkMergeResult(
+        bookmarks = merged,
+        foundUpdates = mergedNewCount,
+        skippedStaleCount = skippedStaleCount
+    )
+}
+
+internal fun formatBookmarkCheckSummary(
+    foundUpdates: Int,
+    successCount: Int,
+    failureCount: Int,
+    limitedToFirst15: Boolean,
+    skippedStaleCount: Int = 0
+): String {
+    if (successCount == 0 && failureCount > 0) {
+        return if (limitedToFirst15) {
+            "检查失败：$failureCount 篇收藏贴请求失败（仅检查前 15 篇）"
+        } else {
+            "检查失败：$failureCount 篇收藏贴请求失败"
+        }
+    }
+    val hasPartialOrSkipped = limitedToFirst15 || failureCount > 0 || skippedStaleCount > 0
+    val base = when {
+        foundUpdates > 0 -> "检查完成：发现 $foundUpdates 篇收藏贴有新回复"
+        hasPartialOrSkipped -> "检查完成：未发现新的收藏回复"
+        else -> "检查完成：所有收藏贴均为最新"
+    }
+    val notes = buildList {
+        if (failureCount > 0) add("成功 $successCount 篇，失败 $failureCount 篇")
+        if (skippedStaleCount > 0) add("跳过 $skippedStaleCount 篇已变更项")
+        if (limitedToFirst15) add("仅检查前 15 篇")
+    }
+    return if (notes.isEmpty()) base else "$base（${notes.joinToString("，")}）"
+}
+
+internal suspend fun runBookmarkUpdatesCheck(
+    stateFlow: MutableStateFlow<AppSessionState>,
+    generationCounter: AtomicLong,
+    fetchDetail: suspend (SavedTopicRecord, Int) -> TopicDetailPage,
+    onCloudflare: (String) -> Unit,
+    onPersist: (List<SavedTopicRecord>) -> Unit,
+    delayMs: Long = 250L
+) {
+    val gen = generationCounter.incrementAndGet()
+    val snapshotBookmarks = stateFlow.value.bookmarks
+    val targets = snapshotBookmarks.take(15)
+    val limitedToFirst15 = snapshotBookmarks.size > 15
+    if (targets.isEmpty()) return
+
+    var successCount = 0
+    var failureCount = 0
+    val resultsByTopicId = HashMap<Int, BookmarkCheckResultEntry>(targets.size)
+
+    stateFlow.update { s ->
+        if (generationCounter.get() != gen) s
+        else s.copy(isCheckingBookmarks = true, bookmarkCheckProgress = "0/${targets.size}")
+    }
+
+    try {
+        for ((idx, rec) in targets.withIndex()) {
+            if (generationCounter.get() != gen) return
+            stateFlow.update { s ->
+                if (generationCounter.get() != gen) s
+                else s.copy(bookmarkCheckProgress = "${idx + 1}/${targets.size}")
+            }
+            val targetPage = rec.lastKnownTotalPages.coerceAtLeast(rec.lastPage)
+            val detail = try {
+                fetchDetail(rec, targetPage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (generationCounter.get() == gen) {
+                    stateFlow.update { s ->
+                        if (generationCounter.get() != gen) s
+                        else s.copy(isCheckingBookmarks = false, bookmarkCheckProgress = "")
+                    }
+                    onCloudflare(e.targetUrl)
+                }
+                return
+            } catch (_: Exception) {
+                failureCount++
+                continue
+            }
+
+            successCount++
+            val newTotalPages = detail.totalPages.coerceAtLeast(1)
+            val newPostCount = detail.posts.size
+            val hasNew = newTotalPages > rec.lastKnownTotalPages ||
+                (newTotalPages == rec.lastKnownTotalPages && rec.lastKnownPostCount > 0 && newPostCount > rec.lastKnownPostCount)
+
+            resultsByTopicId[rec.topicId] = BookmarkCheckResultEntry(
+                snapshot = rec,
+                latestTotalPages = newTotalPages,
+                latestPostCount = newPostCount,
+                hasNew = hasNew
+            )
+            if (idx < targets.lastIndex && delayMs > 0L) {
+                delay(delayMs)
+            }
+        }
+
+        var toSave: List<SavedTopicRecord>? = null
+        stateFlow.update { s ->
+            if (generationCounter.get() != gen) return@update s
+            val mergeResult = mergeBookmarkCheckResults(s.bookmarks, resultsByTopicId)
+            if (mergeResult.bookmarks != s.bookmarks) {
+                toSave = mergeResult.bookmarks
+            }
+            s.copy(
+                bookmarks = mergeResult.bookmarks,
+                isCheckingBookmarks = false,
+                bookmarkCheckProgress = "",
+                snackMessage = formatBookmarkCheckSummary(
+                    foundUpdates = mergeResult.foundUpdates,
+                    successCount = successCount,
+                    failureCount = failureCount,
+                    limitedToFirst15 = limitedToFirst15,
+                    skippedStaleCount = mergeResult.skippedStaleCount
+                )
+            )
+        }
+        if (generationCounter.get() == gen) {
+            toSave?.let(onPersist)
+        }
+    } catch (e: CancellationException) {
+        stateFlow.update { s ->
+            if (generationCounter.get() != gen) s
+            else s.copy(isCheckingBookmarks = false, bookmarkCheckProgress = "")
+        }
+        throw e
     }
 }

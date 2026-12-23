@@ -2,18 +2,24 @@ package com.javlib.forum.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 data class ReleaseInfo(
     val tagName: String,
@@ -30,8 +36,26 @@ data class RootInstallResult(
     val output: String
 )
 
+internal data class ParsedApkMetadata(
+    val packageName: String,
+    val versionCode: Long,
+    val certDigests: Set<String>
+)
+
+data class ApkVerificationResult(
+    val valid: Boolean,
+    val errorMessage: String? = null
+)
+
 object AppUpdater {
     private const val TAG = "JavLibForum"
+
+    val updaterHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
 
     fun normalizeVersion(version: String): List<Int> {
         val cleaned = version.trim()
@@ -94,7 +118,10 @@ object AppUpdater {
         )
     }
 
-    suspend fun fetchLatestRelease(httpClient: OkHttpClient, githubRepo: String): ReleaseInfo? =
+    suspend fun fetchLatestRelease(
+        httpClient: OkHttpClient = updaterHttpClient,
+        githubRepo: String
+    ): ReleaseInfo? =
         withContext(Dispatchers.IO) {
             val repo = githubRepo.trim().trim('/')
             if (repo.isEmpty() || !repo.contains('/')) {
@@ -120,7 +147,7 @@ object AppUpdater {
         }
 
     suspend fun downloadApk(
-        httpClient: OkHttpClient,
+        httpClient: OkHttpClient = updaterHttpClient,
         apkUrl: String,
         destFile: File,
         onProgress: (Long, Long) -> Unit
@@ -213,5 +240,123 @@ object AppUpdater {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    internal fun validateApkMetadata(
+        expectedPackageName: String,
+        installedVersionCode: Long,
+        installedCertDigests: Set<String>,
+        archive: ParsedApkMetadata?
+    ): ApkVerificationResult {
+        if (archive == null || archive.packageName.isBlank()) {
+            return ApkVerificationResult(false, "安装包解析失败，文件可能已损坏")
+        }
+        if (archive.packageName != expectedPackageName) {
+            return ApkVerificationResult(false, "安装包包名不匹配 (${archive.packageName})")
+        }
+        if (installedCertDigests.isEmpty()) {
+            return ApkVerificationResult(false, "无法获取当前应用签名证书")
+        }
+        if (archive.certDigests.isEmpty()) {
+            return ApkVerificationResult(false, "安装包缺少有效签名证书")
+        }
+        if (archive.certDigests != installedCertDigests) {
+            return ApkVerificationResult(false, "安装包签名与当前应用不一致，已拒绝安装")
+        }
+        if (archive.versionCode < installedVersionCode) {
+            return ApkVerificationResult(
+                false,
+                "禁止降级安装：安装包版本 (${archive.versionCode}) 低于当前版本 ($installedVersionCode)"
+            )
+        }
+        return ApkVerificationResult(true)
+    }
+
+    suspend fun verifyDownloadedApk(context: Context, apkFile: File): ApkVerificationResult =
+        withContext(Dispatchers.IO) {
+            if (!apkFile.exists() || apkFile.length() <= 0L) {
+                return@withContext ApkVerificationResult(false, "安装包文件不存在或为空")
+            }
+            runCatching {
+                val pm = context.packageManager
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                } else {
+                    @Suppress("DEPRECATION")
+                    PackageManager.GET_SIGNATURES
+                }
+
+                val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(
+                        context.packageName,
+                        PackageManager.PackageInfoFlags.of(flags.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(context.packageName, flags)
+                }
+
+                val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(flags.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                }
+
+                val installedVersionCode = extractVersionCode(installedInfo)
+                val installedCerts = extractCertDigests(installedInfo)
+                val parsedArchive = archiveInfo?.let { info ->
+                    ParsedApkMetadata(
+                        packageName = info.packageName.orEmpty(),
+                        versionCode = extractVersionCode(info),
+                        certDigests = extractCertDigests(info)
+                    )
+                }
+                validateApkMetadata(
+                    expectedPackageName = context.packageName,
+                    installedVersionCode = installedVersionCode,
+                    installedCertDigests = installedCerts,
+                    archive = parsedArchive
+                )
+            }.getOrElse { err ->
+                Log.w(TAG, "verifyDownloadedApk failed: ${err.message}", err)
+                ApkVerificationResult(false, "安装包校验失败：${err.message ?: "无法读取签名或版本信息"}")
+            }
+        }
+
+    private fun extractVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }
+
+    private fun extractCertDigests(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        }
+        if (signatures == null || signatures.isEmpty()) return emptySet()
+        return digestSigningCertificates(signatures.map { it.toByteArray() })
+    }
+
+    internal fun digestSigningCertificates(certBytesList: List<ByteArray>): Set<String> {
+        if (certBytesList.isEmpty()) return emptySet()
+        return certBytesList.map { bytes ->
+            require(bytes.isNotEmpty()) { "签名证书内容为空" }
+            sha256Hex(bytes)
+        }.toSet()
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }

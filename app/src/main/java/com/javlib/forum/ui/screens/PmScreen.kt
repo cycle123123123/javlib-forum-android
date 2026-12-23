@@ -44,7 +44,40 @@ import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
 import com.javlib.forum.ui.theme.IosHairline
 import com.javlib.forum.ui.theme.IosSegmentedControl
+import com.javlib.forum.ui.viewmodel.PmListErrorKind
 import com.javlib.forum.ui.viewmodel.PmUiState
+
+internal enum class PmErrorAction {
+    LOGIN,
+    RETRY
+}
+
+internal data class PmErrorCardDisplay(
+    val message: String,
+    val actionLabel: String,
+    val actionType: PmErrorAction
+)
+
+internal fun resolvePmErrorCardDisplay(
+    error: String,
+    errorKind: PmListErrorKind?
+): PmErrorCardDisplay {
+    return when (errorKind) {
+        PmListErrorKind.LOGIN_REQUIRED -> PmErrorCardDisplay(
+            message = error,
+            actionLabel = "去登录并同步 Cookie",
+            actionType = PmErrorAction.LOGIN
+        )
+        PmListErrorKind.CLOUDFLARE,
+        PmListErrorKind.PARSE,
+        PmListErrorKind.NETWORK,
+        null -> PmErrorCardDisplay(
+            message = error,
+            actionLabel = "重试",
+            actionType = PmErrorAction.RETRY
+        )
+    }
+}
 
 @Composable
 fun PmScreen(
@@ -52,13 +85,18 @@ fun PmScreen(
     onSwitchBox: (Boolean) -> Unit,
     onOpenCompose: () -> Unit,
     onCloseCompose: () -> Unit,
-    onSendPm: (String, String, String) -> Unit,
+    onRecipientChange: (String) -> Unit,
+    onSubjectChange: (String) -> Unit,
+    onBodyChange: (String) -> Unit,
+    onSendPm: () -> Unit,
     onOpenPmDetail: (PrivateMessage) -> Unit,
-    onOpenLogin: () -> Unit
+    onOpenLogin: () -> Unit,
+    onRetry: () -> Unit = { onSwitchBox(state.pmOutbox) }
 ) {
-    var recipient by remember(state.pmRecipientDraft) { mutableStateOf(state.pmRecipientDraft) }
-    var subject by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
+    val recipient = state.pmRecipientDraft
+    val subject = state.pmSubjectDraft
+    val body = state.pmBodyDraft
+    val isSending = state.isSendingPmCompose
 
     Column(
         modifier = Modifier
@@ -112,6 +150,48 @@ fun PmScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (state.pmComposeOpen) {
+                if (isSending) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IosColors.BlueSoft)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = IosColors.Blue
+                            )
+                            Text(
+                                text = "正在发送私信，请稍候…（返回会关闭草稿，但不会中断已发出的请求）",
+                                color = IosColors.Blue,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+                } else if (!state.pmComposeError.isNullOrBlank()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IosColors.RedSoft)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = state.pmComposeError,
+                                color = IosColors.Red,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+                }
                 item {
                     IosGroupedCard {
                         Row(
@@ -128,7 +208,8 @@ fun PmScreen(
                                 }
                                 BasicTextField(
                                     value = recipient,
-                                    onValueChange = { recipient = it },
+                                    onValueChange = onRecipientChange,
+                                    enabled = !isSending,
                                     singleLine = true,
                                     textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
                                     cursorBrush = SolidColor(IosColors.Blue),
@@ -151,7 +232,8 @@ fun PmScreen(
                                 }
                                 BasicTextField(
                                     value = subject,
-                                    onValueChange = { if (it.length <= 90) subject = it },
+                                    onValueChange = { if (it.length <= 90) onSubjectChange(it) },
+                                    enabled = !isSending,
                                     singleLine = true,
                                     textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
                                     cursorBrush = SolidColor(IosColors.Blue),
@@ -171,7 +253,8 @@ fun PmScreen(
                             }
                             BasicTextField(
                                 value = body,
-                                onValueChange = { if (it.length <= 3000) body = it },
+                                onValueChange = { if (it.length <= 3000) onBodyChange(it) },
+                                enabled = !isSending,
                                 textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp, lineHeight = 20.sp),
                                 cursorBrush = SolidColor(IosColors.Blue),
                                 modifier = Modifier.fillMaxSize()
@@ -181,8 +264,8 @@ fun PmScreen(
                 }
                 item {
                     Button(
-                        onClick = { onSendPm(recipient, subject, body) },
-                        enabled = !state.isLoadingPm,
+                        onClick = onSendPm,
+                        enabled = !isSending,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp),
@@ -190,7 +273,7 @@ fun PmScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
                     ) {
                         Text(
-                            text = if (state.isLoadingPm) "发送中..." else "送出私信",
+                            text = if (isSending) "发送中..." else "送出私信",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -209,6 +292,7 @@ fun PmScreen(
                         }
                     }
                 } else if (state.pmError != null) {
+                    val display = resolvePmErrorCardDisplay(state.pmError, state.pmErrorKind)
                     item {
                         IosGroupedCard {
                             Column(
@@ -218,13 +302,16 @@ fun PmScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(state.pmError, color = IosColors.SecondaryLabel, fontSize = 14.sp)
+                                Text(display.message, color = IosColors.SecondaryLabel, fontSize = 14.sp)
                                 Button(
-                                    onClick = onOpenLogin,
+                                    onClick = when (display.actionType) {
+                                        PmErrorAction.LOGIN -> onOpenLogin
+                                        PmErrorAction.RETRY -> onRetry
+                                    },
                                     colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text("去登录并同步 Cookie", fontSize = 13.sp)
+                                    Text(display.actionLabel, fontSize = 13.sp)
                                 }
                             }
                         }
@@ -310,16 +397,17 @@ fun PmScreen(
 
 @Composable
 fun PmComposeModalScreen(
-    initialRecipient: String,
-    initialSubject: String = "",
+    recipient: String,
+    subject: String,
+    body: String,
     isSending: Boolean,
+    error: String? = null,
+    onRecipientChange: (String) -> Unit,
+    onSubjectChange: (String) -> Unit,
+    onBodyChange: (String) -> Unit,
     onBack: () -> Unit,
-    onSend: (String, String, String) -> Unit
+    onSend: () -> Unit
 ) {
-    var recipient by remember(initialRecipient) { mutableStateOf(initialRecipient) }
-    var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
-    var body by remember { mutableStateOf("") }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -352,7 +440,7 @@ fun PmComposeModalScreen(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable(enabled = !isSending) {
-                    onSend(recipient, subject, body)
+                    onSend()
                 }
             )
         }
@@ -365,6 +453,48 @@ fun PmComposeModalScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isSending) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(IosColors.BlueSoft)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = IosColors.Blue
+                        )
+                        Text(
+                            text = "正在发送私信，请稍候…（返回会关闭草稿，但不会中断已发出的请求）",
+                            color = IosColors.Blue,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            } else if (!error.isNullOrBlank()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(IosColors.RedSoft)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = error,
+                            color = IosColors.Red,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
             item {
                 IosGroupedCard {
                     Row(
@@ -381,7 +511,8 @@ fun PmComposeModalScreen(
                             }
                             BasicTextField(
                                 value = recipient,
-                                onValueChange = { recipient = it },
+                                onValueChange = onRecipientChange,
+                                enabled = !isSending,
                                 singleLine = true,
                                 textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
                                 cursorBrush = SolidColor(IosColors.Blue),
@@ -404,7 +535,8 @@ fun PmComposeModalScreen(
                             }
                             BasicTextField(
                                 value = subject,
-                                onValueChange = { if (it.length <= 90) subject = it },
+                                onValueChange = { if (it.length <= 90) onSubjectChange(it) },
+                                enabled = !isSending,
                                 singleLine = true,
                                 textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
                                 cursorBrush = SolidColor(IosColors.Blue),
@@ -424,7 +556,8 @@ fun PmComposeModalScreen(
                         }
                         BasicTextField(
                             value = body,
-                            onValueChange = { if (it.length <= 3000) body = it },
+                            onValueChange = { if (it.length <= 3000) onBodyChange(it) },
+                            enabled = !isSending,
                             textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp, lineHeight = 20.sp),
                             cursorBrush = SolidColor(IosColors.Blue),
                             modifier = Modifier.fillMaxSize()
@@ -434,7 +567,7 @@ fun PmComposeModalScreen(
             }
             item {
                 Button(
-                    onClick = { onSend(recipient, subject, body) },
+                    onClick = onSend,
                     enabled = !isSending,
                     modifier = Modifier
                         .fillMaxWidth()

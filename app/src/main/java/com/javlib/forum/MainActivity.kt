@@ -2,6 +2,7 @@ package com.javlib.forum
 
 import android.os.Bundle
 import android.webkit.WebView
+import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -58,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.javlib.forum.data.network.ForumLinkTarget
 import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.session.AppStateStore
+import com.javlib.forum.data.session.isAccountAuthMirrorUrl
 import com.javlib.forum.ui.screens.AccountScreen
 import com.javlib.forum.ui.screens.BlacklistScreen
 import com.javlib.forum.ui.screens.CommentedListScreen
@@ -169,8 +171,14 @@ private fun JavLibForumApp(
                     feedViewModel.bootstrapBoardsAndFeed()
                 }
             }
-            if (event.refreshPm && feedViewModel.uiState.value.activeTab == MainTab.PM) {
-                pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox)
+            if (event.refreshPm) {
+                pmViewModel.cancelPendingRequestsForSessionChange()
+                if (feedViewModel.uiState.value.activeTab == MainTab.PM) {
+                    pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox)
+                }
+            }
+            if (event.refreshFeedOrTopic || event.refreshAccount || event.refreshPm) {
+                accountViewModel.onSessionChanged(reloadActivePage = true)
             }
         }
     }
@@ -229,7 +237,7 @@ private fun JavLibForumApp(
                         accountViewModel.closeSocialPage()
                         feedViewModel.selectTab(tab)
                         when (tab) {
-                            MainTab.PM -> pmViewModel.loadPrivateMessages(pmState.pmOutbox)
+                            MainTab.PM -> pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox)
                             MainTab.ACCOUNT -> appStateStore.loadAccountProfile()
                             else -> Unit
                         }
@@ -292,15 +300,20 @@ private fun JavLibForumApp(
                             onSwitchBox = { outbox -> pmViewModel.loadPrivateMessages(outbox) },
                             onOpenCompose = { pmViewModel.openPmCompose() },
                             onCloseCompose = { pmViewModel.closePmCompose() },
-                            onSendPm = { to, sub, content -> pmViewModel.sendPrivateMessage(to, sub, content) },
+                            onRecipientChange = { pmViewModel.updatePmRecipientDraft(it) },
+                            onSubjectChange = { pmViewModel.updatePmSubjectDraft(it) },
+                            onBodyChange = { pmViewModel.updatePmBodyDraft(it) },
+                            onSendPm = { pmViewModel.sendPrivateMessage() },
                             onOpenPmDetail = { pm -> pmViewModel.openPmDetail(pm) },
-                            onOpenLogin = { appStateStore.openLoginWebView() }
+                            onOpenLogin = { appStateStore.openLoginWebView() },
+                            onRetry = { pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox) }
                         )
 
                         MainTab.ACCOUNT -> AccountScreen(
                             state = sessionState,
                             onOpenLogin = { appStateStore.openLoginWebView() },
                             onOpenVerify = { appStateStore.openCloudflareWebView() },
+                            onRetryAccount = { appStateStore.loadAccountProfile() },
                             onOpenSocial = { sub -> accountViewModel.openSocialPage(sub) },
                             onSwitchMirror = { host -> appStateStore.switchMirror(host) },
                             onSwitchLanguage = { lang ->
@@ -309,7 +322,16 @@ private fun JavLibForumApp(
                             },
                             onToggleDarkMode = { enabled -> appStateStore.toggleDarkMode(enabled) },
                             onToggleTextOnly = { enabled -> appStateStore.toggleTextOnlyMode(enabled) },
-                            onOpenWebPage = { title, url -> appStateStore.openInAppWebView(title, url) },
+                            onOpenWebPage = { title, url ->
+                                appStateStore.openInAppWebView(
+                                    title = title,
+                                    relativeOrFullUrl = url,
+                                    refreshOnClose = isAccountAuthMirrorUrl(
+                                        appStateStore.sessionStore.buildUrl(url),
+                                        appStateStore.sessionStore.mirrorHost
+                                    )
+                                )
+                            },
                             onCheckUpdate = { appStateStore.checkForUpdates(manual = true, context = appContext) },
                             onToggleAutoCheckUpdate = { enabled -> appStateStore.toggleAutoCheckUpdate(enabled) },
                             onToggleRootSilentInstall = { enabled -> appStateStore.toggleRootSilentInstall(enabled) },
@@ -342,7 +364,8 @@ private fun JavLibForumApp(
                             onRefresh = { accountViewModel.loadFavUsers() },
                             onOpenUserProfile = { username -> userProfileViewModel.openUserProfile(username) },
                             onPmUser = { username -> pmViewModel.openPmModal(username) },
-                            onRemoveUser = { user -> accountViewModel.removeFavUser(user) }
+                            onRemoveUser = { user -> accountViewModel.removeFavUser(user) },
+                            isMutating = accountState.isMutatingSocial
                         )
 
                         SocialSubPage.SIGNATURE -> SignatureScreen(
@@ -351,7 +374,8 @@ private fun JavLibForumApp(
                             error = accountState.socialError,
                             onBack = { accountViewModel.closeSocialPage() },
                             onRefresh = { accountViewModel.loadSignature() },
-                            onSave = { text -> accountViewModel.saveSignature(text) }
+                            onSave = { text -> accountViewModel.saveSignature(text) },
+                            isMutating = accountState.isMutatingSocial
                         )
 
                         SocialSubPage.BLACKLIST -> BlacklistScreen(
@@ -361,7 +385,8 @@ private fun JavLibForumApp(
                             onBack = { accountViewModel.closeSocialPage() },
                             onRefresh = { accountViewModel.loadBlacklist() },
                             onAddUser = { name -> accountViewModel.addBlacklistUser(name) },
-                            onRemoveUser = { user -> accountViewModel.removeBlacklistUser(user) }
+                            onRemoveUser = { user -> accountViewModel.removeBlacklistUser(user) },
+                            isMutating = accountState.isMutatingSocial
                         )
 
                         SocialSubPage.COMMENTED -> CommentedListScreen(
@@ -594,11 +619,17 @@ private fun JavLibForumApp(
                     ComposeTopicScreen(
                         boards = feedState.boards,
                         selectedBoardId = feedState.composeBoardId,
+                        title = feedState.composeTitle,
+                        body = feedState.composeBody,
+                        isSubmitting = feedState.isSubmittingCompose,
+                        error = feedState.composeError,
                         onSelectBoard = { feedViewModel.setComposeBoardId(it) },
+                        onTitleChange = { feedViewModel.updateComposeTitle(it) },
+                        onBodyChange = { feedViewModel.updateComposeBody(it) },
                         onCancel = { feedViewModel.closeComposeTopic() },
-                        onPublish = { gid, title, body ->
-                            feedViewModel.submitNewTopicNative(gid, title, body) { tid, bid, p ->
-                                val bName = feedState.boards.find { it.id == bid }?.name ?: "大众论坛"
+                        onPublish = {
+                            feedViewModel.submitNewTopicNative { tid, bid, p ->
+                                val bName = feedViewModel.uiState.value.boards.find { it.id == bid }?.name ?: "大众论坛"
                                 topicViewModel.openTopic(tid, bid, p, bName)
                             }
                         }
@@ -641,11 +672,16 @@ private fun JavLibForumApp(
                         .navigationBarsPadding()
                 ) {
                     PmComposeModalScreen(
-                        initialRecipient = pmTarget,
-                        initialSubject = pmState.pmModalInitialSubject,
-                        isSending = pmState.isLoadingPm,
+                        recipient = pmState.pmModalRecipientDraft,
+                        subject = pmState.pmModalSubjectDraft,
+                        body = pmState.pmModalBodyDraft,
+                        isSending = pmState.isSendingPmModal,
+                        error = pmState.pmModalError,
+                        onRecipientChange = { pmViewModel.updatePmModalRecipientDraft(it) },
+                        onSubjectChange = { pmViewModel.updatePmModalSubjectDraft(it) },
+                        onBodyChange = { pmViewModel.updatePmModalBodyDraft(it) },
                         onBack = { pmViewModel.closePmModal() },
-                        onSend = { to, sub, content -> pmViewModel.sendPmFromModal(to, sub, content) }
+                        onSend = { pmViewModel.sendPmFromModal() }
                     )
                 }
             }
@@ -660,7 +696,9 @@ private fun JavLibForumApp(
                 WebViewModalScreen(
                     task = webTask,
                     sessionStore = appStateStore.sessionStore,
-                    onClose = { msg, capturedHtml -> appStateStore.closeWebViewTask(msg, capturedHtml) }
+                    onClose = { msg, capturedHtml, finalUrl ->
+                        appStateStore.closeWebViewTask(msg, capturedHtml, finalUrl)
+                    }
                 )
             }
         }
@@ -717,9 +755,9 @@ private fun JavLibForumApp(
                             val dlMb = updateState.downloadedBytes / (1024f * 1024f)
                             val totalMb = updateState.totalBytes / (1024f * 1024f)
                             val sizeLabel = if (totalMb > 0f) {
-                                String.format("%.1f / %.1f MB (%d%%)", dlMb, totalMb, pct)
+                                String.format(Locale.getDefault(), "%.1f / %.1f MB (%d%%)", dlMb, totalMb, pct)
                             } else {
-                                String.format("已下载 %.1f MB", dlMb)
+                                String.format(Locale.getDefault(), "已下载 %.1f MB", dlMb)
                             }
                             Text(sizeLabel, color = IosColors.Muted, fontSize = 12.sp)
                         } else if (updateState.isInstalling) {

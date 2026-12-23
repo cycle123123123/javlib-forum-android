@@ -7,13 +7,16 @@ import com.javlib.forum.JavLibApplication
 import com.javlib.forum.data.model.TopicDetailPage
 import com.javlib.forum.data.network.CloudflareChallengeException
 import com.javlib.forum.data.network.LoginRequiredException
+import com.javlib.forum.data.network.SubmitPostResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 data class TopicScrollTarget(
     val pageKey: String,
@@ -39,6 +42,110 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val appStateStore = app.appStateStore
 
+    private val coordinator = TopicCoordinator(
+        scope = viewModelScope,
+        fetchTopicDetail = repository::fetchTopicDetail,
+        submitPublicPost = { boardId, topicId, title, postText, postId, preservePostText ->
+            repository.submitPublicPost(
+                boardId = boardId,
+                topicId = topicId,
+                title = title,
+                postText = postText,
+                postId = postId,
+                preservePostText = preservePostText
+            )
+        },
+        deletePublicPost = repository::deletePublicPost,
+        followUser = repository::followUser,
+        blockUser = { username -> repository.blockUserByUsername(username).users.map { it.username }.toSet() },
+        onRecordHistory = appStateStore::recordHistoryAndSyncBookmark,
+        onAddFollowedAuthor = appStateStore::addFollowedAuthor,
+        onSetBlockedAuthors = appStateStore::setBlockedAuthors,
+        onCloudflare = appStateStore::openCloudflareWebView,
+        onLoginRequired = appStateStore::openLoginWebView,
+        onSnack = appStateStore::showSnack
+    )
+
+    val uiState: StateFlow<TopicUiState> = coordinator.uiState
+
+    fun updateCurrentScrollPosition(pageKey: String, index: Int, offset: Int) =
+        coordinator.updateCurrentScrollPosition(pageKey, index, offset)
+
+    fun consumeScrollTarget(token: Long) = coordinator.consumeScrollTarget(token)
+
+    fun openTopic(
+        topicId: Int,
+        boardId: Int = 11,
+        page: Int = 1,
+        fallbackBoardName: String = "大众论坛",
+        pushToBackStack: Boolean = false
+    ) = coordinator.openTopic(topicId, boardId, page, fallbackBoardName, pushToBackStack)
+
+    fun refreshCurrentTopic() = coordinator.refreshCurrentTopic()
+
+    fun setAuthorFilter(author: String?) = coordinator.setAuthorFilter(author)
+
+    fun closeTopic() = coordinator.closeTopic()
+
+    fun closeAllTopics() = coordinator.closeAllTopics()
+
+    fun toggleHiddenBlock(key: String) = coordinator.toggleHiddenBlock(key)
+
+    fun submitReplyNative(
+        topicId: Int,
+        boardId: Int,
+        topicTitle: String,
+        jsPostId: String,
+        bbcodeBody: String,
+        onSuccess: () -> Unit
+    ) = coordinator.submitReplyNative(topicId, boardId, topicTitle, jsPostId, bbcodeBody, onSuccess)
+
+    fun clearReplyError() = coordinator.clearReplyError()
+
+    fun editPostNative(
+        topicId: Int,
+        boardId: Int,
+        topicTitle: String,
+        postId: String,
+        bbcodeBody: String,
+        onSuccess: () -> Unit
+    ) = coordinator.editPostNative(topicId, boardId, topicTitle, postId, bbcodeBody, onSuccess)
+
+    fun deletePostNative(
+        topicId: Int,
+        boardId: Int,
+        page: Int,
+        postId: String,
+        onTopicDeleted: (Int) -> Unit
+    ) = coordinator.deletePostNative(topicId, boardId, page, postId, onTopicDeleted)
+
+    fun followUserFromPost(username: String) = coordinator.followUserFromPost(username)
+
+    fun blockUserFromPost(username: String, onBlacklistUpdated: () -> Unit = {}) =
+        coordinator.blockUserFromPost(username, onBlacklistUpdated)
+}
+
+internal class TopicCoordinator(
+    private val scope: CoroutineScope,
+    private val fetchTopicDetail: suspend (topicId: Int, boardId: Int, page: Int) -> TopicDetailPage,
+    private val submitPublicPost: suspend (
+        boardId: Int,
+        topicId: Int,
+        title: String,
+        postText: String,
+        postId: String,
+        preservePostText: Boolean
+    ) -> SubmitPostResult,
+    private val deletePublicPost: suspend (postId: String) -> Boolean,
+    private val followUser: suspend (username: String) -> String,
+    private val blockUser: suspend (username: String) -> Set<String>,
+    private val onRecordHistory: (TopicDetailPage) -> Unit,
+    private val onAddFollowedAuthor: (String) -> Unit,
+    private val onSetBlockedAuthors: (Set<String>) -> Unit,
+    private val onCloudflare: (String) -> Unit,
+    private val onLoginRequired: () -> Unit,
+    private val onSnack: (String) -> Unit
+) {
     private val _uiState = MutableStateFlow(TopicUiState())
     val uiState: StateFlow<TopicUiState> = _uiState.asStateFlow()
 
@@ -51,6 +158,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private var topicJob: Job? = null
+    private val pageGeneration = AtomicLong(0L)
     private val topicBackStack = ArrayDeque<TopicHistoryEntry>()
     private var currentScrollPageKey: String = ""
     private var currentScrollIndex: Int = 0
@@ -82,6 +190,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
         pushToBackStack: Boolean = false
     ) {
         topicJob?.cancel()
+        val openGen = pageGeneration.incrementAndGet()
         val prevState = _uiState.value
         val prevDetail = prevState.openTopicDetail
         if (pushToBackStack) {
@@ -111,11 +220,14 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
             currentScrollIndex = 0
             currentScrollOffset = 0
         }
-        topicJob = viewModelScope.launch {
+        topicJob = scope.launch {
             _uiState.update { state ->
+                if (pageGeneration.get() != openGen) return@update state
                 val currentDetail = state.openTopicDetail?.takeIf { it.topicId == topicId }
                 state.copy(
                     isLoadingTopic = true,
+                    isSubmittingReply = false,
+                    replyError = null,
                     topicError = null,
                     pendingScrollTarget = null,
                     currentTopicOpAuthor = if (currentDetail != null) state.currentTopicOpAuthor else "",
@@ -133,9 +245,11 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val detail = repository.fetchTopicDetail(topicId, boardId, page)
-                appStateStore.recordHistoryAndSyncBookmark(detail)
+                val detail = fetchTopicDetail(topicId, boardId, page)
+                if (pageGeneration.get() != openGen) return@launch
+                onRecordHistory(detail)
                 _uiState.update {
+                    if (pageGeneration.get() != openGen) return@update it
                     it.copy(
                         openTopicDetail = detail,
                         currentTopicOpAuthor = detail.opAuthor.ifBlank { it.currentTopicOpAuthor },
@@ -144,33 +258,44 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (page > 1 && _uiState.value.currentTopicOpAuthor.isBlank()) {
-                    loadTopicOpAuthor(topicId, boardId)
+                    loadTopicOpAuthor(topicId, boardId, openGen)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {
-                _uiState.update {
-                    it.copy(isLoadingTopic = false, topicError = "需要通过 Cloudflare 验证")
+                if (pageGeneration.get() == openGen) {
+                    _uiState.update {
+                        if (pageGeneration.get() != openGen) it
+                        else it.copy(isLoadingTopic = false, topicError = "需要通过 Cloudflare 验证")
+                    }
+                    onCloudflare(e.targetUrl)
                 }
-                appStateStore.openCloudflareWebView(e.targetUrl)
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(isLoadingTopic = false, topicError = e.message ?: "加载帖子失败")
+                if (pageGeneration.get() == openGen) {
+                    _uiState.update {
+                        if (pageGeneration.get() != openGen) it
+                        else it.copy(isLoadingTopic = false, topicError = e.message ?: "加载帖子失败")
+                    }
                 }
             }
         }
     }
 
-    private suspend fun loadTopicOpAuthor(topicId: Int, boardId: Int) {
+    private suspend fun loadTopicOpAuthor(topicId: Int, boardId: Int, originGen: Long) {
         val author = try {
-            repository.fetchTopicDetail(topicId, boardId).opAuthor
+            fetchTopicDetail(topicId, boardId, 1).opAuthor
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             return
         }
+        if (pageGeneration.get() != originGen) return
         _uiState.update {
-            if (it.openTopicDetail?.topicId == topicId) it.copy(currentTopicOpAuthor = author) else it
+            if (pageGeneration.get() == originGen && it.openTopicDetail?.topicId == topicId) {
+                it.copy(currentTopicOpAuthor = author)
+            } else {
+                it
+            }
         }
     }
 
@@ -185,6 +310,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeTopic() {
         topicJob?.cancel()
+        pageGeneration.incrementAndGet()
         val previous = topicBackStack.removeLastOrNull()
         if (previous != null) {
             val restoredPageKey = "${previous.detail.topicId}_${previous.detail.currentPage}"
@@ -202,6 +328,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
                     openTopicDetail = previous.detail,
                     currentTopicOpAuthor = previous.opAuthor,
                     isLoadingTopic = false,
+                    isSubmittingReply = false,
                     topicError = null,
                     replyError = null,
                     authorFilter = previous.authorFilter,
@@ -217,6 +344,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
                     openTopicDetail = null,
                     currentTopicOpAuthor = "",
                     isLoadingTopic = false,
+                    isSubmittingReply = false,
                     topicError = null,
                     replyError = null,
                     authorFilter = null,
@@ -228,6 +356,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeAllTopics() {
         topicJob?.cancel()
+        pageGeneration.incrementAndGet()
         topicBackStack.clear()
         currentScrollPageKey = ""
         currentScrollIndex = 0
@@ -237,6 +366,7 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
                 openTopicDetail = null,
                 currentTopicOpAuthor = "",
                 isLoadingTopic = false,
+                isSubmittingReply = false,
                 topicError = null,
                 replyError = null,
                 authorFilter = null,
@@ -265,27 +395,49 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(replyError = "回复内容不能为空") }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSubmittingReply = true, replyError = null) }
+        val originGen = pageGeneration.get()
+        scope.launch {
+            _uiState.update {
+                if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = true, replyError = null) else it
+            }
             try {
-                val res = repository.submitPublicPost(
-                    boardId = boardId,
-                    topicId = topicId,
-                    title = topicTitle,
-                    postText = bbcodeBody,
-                    postId = jsPostId
+                val res = submitPublicPost(
+                    boardId,
+                    topicId,
+                    topicTitle,
+                    bbcodeBody,
+                    jsPostId,
+                    false
                 )
-                _uiState.update { it.copy(isSubmittingReply = false, replyError = null) }
-                appStateStore.showSnack("回复已发送")
+                if (pageGeneration.get() != originGen) return@launch
+                _uiState.update {
+                    if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = null) else it
+                }
+                onSnack("回复已发送")
                 onSuccess()
                 openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
+            } catch (e: CancellationException) {
+                if (pageGeneration.get() == originGen) {
+                    _uiState.update {
+                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false) else it
+                    }
+                }
+                throw e
             } catch (e: CloudflareChallengeException) {
-                _uiState.update { it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") }
-                appStateStore.openCloudflareWebView(e.targetUrl)
+                if (pageGeneration.get() == originGen) {
+                    _uiState.update {
+                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
+                    }
+                    onCloudflare(e.targetUrl)
+                }
             } catch (e: Exception) {
-                val msg = e.message ?: "发送回复失败"
-                _uiState.update { it.copy(isSubmittingReply = false, replyError = msg) }
-                appStateStore.showSnack(msg)
+                if (pageGeneration.get() == originGen) {
+                    val msg = e.message ?: "发送回复失败"
+                    _uiState.update {
+                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = msg) else it
+                    }
+                    onSnack(msg)
+                }
             }
         }
     }
@@ -306,28 +458,49 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(replyError = "内容不能为空") }
             return
         }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSubmittingReply = true, replyError = null) }
+        val originGen = pageGeneration.get()
+        scope.launch {
+            _uiState.update {
+                if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = true, replyError = null) else it
+            }
             try {
-                val res = repository.submitPublicPost(
-                    boardId = boardId,
-                    topicId = topicId,
-                    title = topicTitle,
-                    postText = bbcodeBody,
-                    postId = postId.removePrefix("post_").trim(),
-                    preservePostText = true
+                val res = submitPublicPost(
+                    boardId,
+                    topicId,
+                    topicTitle,
+                    bbcodeBody,
+                    postId.removePrefix("post_").trim(),
+                    true
                 )
-                _uiState.update { it.copy(isSubmittingReply = false, replyError = null) }
-                appStateStore.showSnack("已保存修改")
+                if (pageGeneration.get() != originGen) return@launch
+                _uiState.update {
+                    if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = null) else it
+                }
+                onSnack("已保存修改")
                 onSuccess()
                 openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
+            } catch (e: CancellationException) {
+                if (pageGeneration.get() == originGen) {
+                    _uiState.update {
+                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false) else it
+                    }
+                }
+                throw e
             } catch (e: CloudflareChallengeException) {
-                _uiState.update { it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") }
-                appStateStore.openCloudflareWebView(e.targetUrl)
+                if (pageGeneration.get() == originGen) {
+                    _uiState.update {
+                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
+                    }
+                    onCloudflare(e.targetUrl)
+                }
             } catch (e: Exception) {
-                val msg = e.message ?: "编辑失败"
-                _uiState.update { it.copy(isSubmittingReply = false, replyError = msg) }
-                appStateStore.showSnack(msg)
+                if (pageGeneration.get() == originGen) {
+                    val msg = e.message ?: "编辑失败"
+                    _uiState.update {
+                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = msg) else it
+                    }
+                    onSnack(msg)
+                }
             }
         }
     }
@@ -339,56 +512,64 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
         postId: String,
         onTopicDeleted: (Int) -> Unit
     ) {
-        viewModelScope.launch {
+        val originGen = pageGeneration.get()
+        scope.launch {
             try {
-                val topicDeleted = repository.deletePublicPost(postId)
+                val topicDeleted = deletePublicPost(postId)
+                if (pageGeneration.get() != originGen) return@launch
                 if (topicDeleted) {
                     closeTopic()
-                    appStateStore.showSnack("主题已删除")
+                    onSnack("主题已删除")
                     onTopicDeleted(boardId)
                 } else {
-                    appStateStore.showSnack("楼层已删除")
+                    onSnack("楼层已删除")
                     openTopic(topicId, boardId, page)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: CloudflareChallengeException) {
-                appStateStore.openCloudflareWebView(e.targetUrl)
+                if (pageGeneration.get() == originGen) {
+                    onCloudflare(e.targetUrl)
+                }
             } catch (e: Exception) {
-                appStateStore.showSnack(e.message ?: "删除失败")
+                if (pageGeneration.get() == originGen) {
+                    onSnack(e.message ?: "删除失败")
+                }
             }
         }
     }
 
     fun followUserFromPost(username: String) {
         if (username.isBlank()) return
-        viewModelScope.launch {
+        scope.launch {
             try {
-                val msg = repository.followUser(username)
-                appStateStore.addFollowedAuthor(username)
-                appStateStore.showSnack(msg)
+                val msg = followUser(username)
+                onAddFollowedAuthor(username)
+                onSnack(msg)
             } catch (e: CloudflareChallengeException) {
-                appStateStore.openCloudflareWebView(e.targetUrl)
+                onCloudflare(e.targetUrl)
             } catch (e: LoginRequiredException) {
-                appStateStore.openLoginWebView()
+                onLoginRequired()
             } catch (e: Exception) {
-                appStateStore.showSnack(e.message ?: "关注失败")
+                onSnack(e.message ?: "关注失败")
             }
         }
     }
 
     fun blockUserFromPost(username: String, onBlacklistUpdated: () -> Unit = {}) {
         if (username.isBlank()) return
-        viewModelScope.launch {
+        scope.launch {
             try {
-                val updated = repository.blockUserByUsername(username)
-                appStateStore.setBlockedAuthors(updated.users.map { u -> u.username }.toSet())
-                appStateStore.showSnack("已拉黑 $username，其发言已折叠")
+                val blocked = blockUser(username)
+                onSetBlockedAuthors(blocked)
+                onSnack("已拉黑 $username，其发言已折叠")
                 onBlacklistUpdated()
             } catch (e: CloudflareChallengeException) {
-                appStateStore.openCloudflareWebView(e.targetUrl)
+                onCloudflare(e.targetUrl)
             } catch (e: LoginRequiredException) {
-                appStateStore.openLoginWebView()
+                onLoginRequired()
             } catch (e: Exception) {
-                appStateStore.showSnack("拉黑失败：${e.message}")
+                onSnack("拉黑失败：${e.message}")
             }
         }
     }

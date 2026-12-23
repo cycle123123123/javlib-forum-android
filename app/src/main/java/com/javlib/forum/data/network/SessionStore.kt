@@ -7,6 +7,13 @@ import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.SavedTopicRecord
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
+
+internal fun normalizeMirrorHost(raw: String): String = raw.trim()
+    .replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+    .trimEnd('/')
+    .lowercase(Locale.ROOT)
+    .ifBlank { "www.f101w.com" }
 
 class SessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("javlib_forum_prefs", Context.MODE_PRIVATE)
@@ -14,11 +21,7 @@ class SessionStore(context: Context) {
     var mirrorHost: String
         get() = prefs.getString(KEY_MIRROR, "www.f101w.com") ?: "www.f101w.com"
         set(value) {
-            val cleaned = value.trim()
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .trimEnd('/')
-                .ifBlank { "www.f101w.com" }
+            val cleaned = normalizeMirrorHost(value)
             prefs.edit().putString(KEY_MIRROR, cleaned).apply()
         }
 

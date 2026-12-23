@@ -16,6 +16,8 @@ import com.javlib.forum.data.model.TopicListPage
 import com.javlib.forum.data.model.UserPostsPage
 import com.javlib.forum.data.model.UserProfile
 import com.javlib.forum.data.model.UserPublicProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
@@ -24,6 +26,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.IOException
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -35,6 +38,7 @@ data class SubmitPostResult(
 
 class CloudflareChallengeException(val targetUrl: String) : IOException("需要完成 Cloudflare 安全验证")
 class LoginRequiredException(val targetUrl: String) : IOException("请先登录 JAVLibrary 帐号")
+class PmDeleteUnconfirmedException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 class ForumRepository(
     appContext: Context,
@@ -234,30 +238,13 @@ class ForumRepository(
                 "posttext" to safeBody
             )
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
-            throw CloudflareChallengeException(
-                if (topicId > 0) sessionStore.buildUrl("publictopic.php?id=$topicId")
-                else sessionStore.buildUrl("publicgroup.php?id=$boardId")
-            )
-        }
         android.util.Log.d("JavLibForum", "ajax_publicpost_submit status=${resp.statusCode} resp=${resp.body.take(300)}")
-        val json = runCatching { JSONObject(resp.body) }.getOrNull()
-            ?: throw IOException("发布失败 (HTTP ${resp.statusCode})：${resp.body.take(80).ifBlank { "请确认已登录" }}")
-        val err = json.optInt("ERROR", 0)
-        if (err <= 0) {
-            val reason = when (err) {
-                -2 -> "该主题已锁定或无权操作 (错误码 -2)"
-                -6 -> "发帖/回帖过于频繁，请稍后再试"
-                -9 -> "包含不支持的外链图床地址"
-                -33 -> "当前帐号暂无权限操作"
-                else -> "发布失败 (错误码 $err)"
-            }
-            throw IOException(reason)
-        }
-        return SubmitPostResult(
-            topicId = json.optInt("TID", topicId),
-            page = json.optInt("PAGE", 1),
-            postId = json.optString("PID", "")
+        return parseSubmitPublicPostResponse(
+            resp = resp,
+            topicId = topicId,
+            challengeUrl = if (topicId > 0) sessionStore.buildUrl("publictopic.php?id=$topicId")
+            else sessionStore.buildUrl("publicgroup.php?id=$boardId"),
+            loginUrl = sessionStore.buildUrl("myaccount.php")
         )
     }
 
@@ -313,12 +300,15 @@ class ForumRepository(
 
     suspend fun fetchPrivateMessages(outbox: Boolean = false): List<PrivateMessage> {
         val path = if (outbox) "pm_outbox.php" else "pm_inbox.php"
-        val (html, finalUrl) = getHtml(path)
+        val listUrl = sessionStore.buildUrl(path)
+        val resp = webEngine.fetch(listUrl)
         return parseOffMain {
-            if (ForumParser.isLoginPage(html, finalUrl) || !ForumParser.isLoggedIn(html, finalUrl)) {
-                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-            }
-            ForumParser.parsePmList(html)
+            parsePrivateMessagesResponse(
+                resp = resp,
+                outbox = outbox,
+                listUrl = listUrl,
+                loginUrl = sessionStore.buildUrl("myaccount.php")
+            )
         }
     }
 
@@ -335,31 +325,17 @@ class ForumRepository(
 
     suspend fun deletePrivateMessage(pmId: String, isOutbox: Boolean): List<PrivateMessage> {
         val listPath = if (isOutbox) "pm_outbox.php" else "pm_inbox.php"
-        val (html, finalUrl) = getHtml(listPath)
-        if (ForumParser.isLoginPage(html, finalUrl)) {
-            throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-        }
-        val (action, fields) = ForumParser.parsePmDeleteForm(html, pmId)
-        val postUrl = if (action.startsWith("#") || action.isBlank()) {
-            sessionStore.buildUrl("$listPath?${System.currentTimeMillis() / 1000}")
-        } else {
-            sessionStore.buildUrl(action)
-        }
-        val resp = webEngine.fetch(url = postUrl, postForm = fields)
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
-            throw CloudflareChallengeException(sessionStore.buildUrl(listPath))
-        }
-        if (ForumParser.isLoginPage(resp.body, resp.finalUrl)) {
-            throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-        }
-        if (resp.statusCode !in 200..299) {
-            throw IOException("删除失败 (HTTP ${resp.statusCode})")
-        }
-        val updatedList = fetchPrivateMessages(isOutbox)
-        if (updatedList.any { it.id == pmId }) {
-            throw IOException("删除失败：私信仍在列表中")
-        }
-        return updatedList
+        val listUrl = sessionStore.buildUrl(listPath)
+        val loginUrl = sessionStore.buildUrl("myaccount.php")
+        return executeDeletePrivateMessage(
+            pmId = pmId,
+            isOutbox = isOutbox,
+            listUrl = listUrl,
+            loginUrl = loginUrl,
+            timestampSec = System.currentTimeMillis() / 1000,
+            fetchGet = { url -> webEngine.fetch(url) },
+            fetchPost = { url, form -> webEngine.fetch(url = url, postForm = form) }
+        )
     }
 
     suspend fun sendPrivateMessage(recipient: String, title: String, content: String): Boolean {
@@ -607,4 +583,227 @@ class ForumRepository(
         val (html, _) = getHtml("userposts.php?u=$encoded&page=${page.coerceAtLeast(1)}")
         return parseOffMain { ForumParser.parseUserPosts(html, trimmed, page) }
     }
+}
+
+internal fun parsePrivateMessagesResponse(
+    resp: WebViewHttpResponse,
+    outbox: Boolean,
+    listUrl: String,
+    loginUrl: String
+): List<PrivateMessage> {
+    if (ForumParser.isCloudflareChallenge(resp.body)) {
+        throw CloudflareChallengeException(listUrl)
+    }
+    if (resp.statusCode !in 200..299) {
+        throw IOException("请求失败 (HTTP ${resp.statusCode})")
+    }
+    if (ForumParser.isLoginPage(resp.body, resp.finalUrl) || !ForumParser.isLoggedIn(resp.body, resp.finalUrl)) {
+        throw LoginRequiredException(loginUrl)
+    }
+    val expectedFile = if (outbox) "pm_outbox.php" else "pm_inbox.php"
+    val requested = URI.create(listUrl)
+    val received = runCatching { URI.create(resp.finalUrl) }.getOrNull()
+    if (received == null ||
+        !requested.scheme.equals(received.scheme, ignoreCase = true) ||
+        !requested.host.equals(received.host, ignoreCase = true) ||
+        effectivePort(requested) != effectivePort(received) ||
+        received.path.orEmpty().substringAfterLast('/') != expectedFile
+    ) {
+        throw PmParseException("返回的页面与请求的私信信箱不一致")
+    }
+    return ForumParser.parsePmList(resp.body)
+}
+
+internal fun resolvePmDeletePostUrl(
+    action: String,
+    listPath: String,
+    listUrl: String,
+    timestampSec: Long
+): String {
+    val rawAction = action.trim()
+    val baseUri = URI(listUrl)
+    val fallbackUrl = baseUri.resolve("$listPath?$timestampSec").toString()
+    if (rawAction.isEmpty() || rawAction.startsWith("#")) {
+        return fallbackUrl
+    }
+    if (rawAction.startsWith("//")) {
+        throw PmParseException("删除失败：表单提交地址协议异常")
+    }
+    val resolved = try {
+        if (rawAction.startsWith("?")) {
+            // java.net.URI.resolve("?query") drops the last path segment (JDK-4708535).
+            URI.create(baseUri.toASCIIString().substringBefore('#').substringBefore('?') + rawAction)
+        } else {
+            baseUri.resolve(rawAction)
+        }
+    } catch (_: IllegalArgumentException) {
+        throw PmParseException("删除失败：表单提交地址格式异常")
+    }
+    val scheme = resolved.scheme?.lowercase().orEmpty()
+    val baseScheme = baseUri.scheme?.lowercase().orEmpty()
+    if (scheme !in setOf("http", "https") || scheme != baseScheme) {
+        throw PmParseException("删除失败：拒绝跨协议表单提交地址")
+    }
+    if (resolved.userInfo != null) {
+        throw PmParseException("删除失败：拒绝包含认证信息的表单提交地址")
+    }
+    val host = resolved.host?.lowercase().orEmpty()
+    val baseHost = baseUri.host?.lowercase().orEmpty()
+    if (host.isEmpty() || host != baseHost) {
+        throw PmParseException("删除失败：拒绝跨站表单提交地址")
+    }
+    if (effectivePort(resolved) != effectivePort(baseUri)) {
+        throw PmParseException("删除失败：拒绝跨端口表单提交地址")
+    }
+    val targetFile = resolved.path.orEmpty().substringAfterLast('/').lowercase()
+    val expectedFile = listPath.substringAfterLast('/').lowercase()
+    if (targetFile != expectedFile) {
+        throw PmParseException("删除失败：表单提交目标异常 (${targetFile.ifBlank { "/" }})")
+    }
+    return resolved.toASCIIString().substringBefore('#')
+}
+
+private fun effectivePort(uri: URI): Int {
+    if (uri.port != -1) return uri.port
+    return if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+}
+
+internal suspend fun executeDeletePrivateMessage(
+    pmId: String,
+    isOutbox: Boolean,
+    listUrl: String,
+    loginUrl: String,
+    timestampSec: Long,
+    fetchGet: suspend (url: String) -> WebViewHttpResponse,
+    fetchPost: suspend (url: String, form: Map<String, String>) -> WebViewHttpResponse,
+    parseDispatcher: CoroutineDispatcher = Dispatchers.Default
+): List<PrivateMessage> {
+    val listPath = if (isOutbox) "pm_outbox.php" else "pm_inbox.php"
+    val targetId = pmId.trim()
+
+    val preResp = fetchGet(listUrl)
+    val (postUrl, fields, targetUrl) = withContext(parseDispatcher) {
+        val messages = parsePrivateMessagesResponse(
+            resp = preResp,
+            outbox = isOutbox,
+            listUrl = listUrl,
+            loginUrl = loginUrl
+        )
+        val target = messages.firstOrNull { it.id == targetId }
+            ?: throw PmParseException("无法删除：当前列表中找不到目标私信")
+        val (action, formFields) = ForumParser.parsePmDeleteForm(preResp.body, targetId)
+        val resolvedPostUrl = resolvePmDeletePostUrl(
+            action = action,
+            listPath = listPath,
+            listUrl = listUrl,
+            timestampSec = timestampSec
+        )
+        Triple(resolvedPostUrl, formFields, target.url)
+    }
+
+    val postResp = try {
+        fetchPost(postUrl, fields)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        throw PmDeleteUnconfirmedException(
+            "删除请求发送异常，未能确认是否已删除，请刷新列表后再操作：${e.message ?: "网络错误"}",
+            e
+        )
+    }
+    val postError = withContext(parseDispatcher) {
+        when {
+            ForumParser.isCloudflareChallenge(postResp.body) -> PmDeleteUnconfirmedException(
+                "删除请求返回安全验证，未能确认是否已删除，请完成验证后刷新列表",
+                CloudflareChallengeException(listUrl)
+            )
+            ForumParser.isLoginPage(postResp.body, postResp.finalUrl) -> PmDeleteUnconfirmedException(
+                "删除请求返回登录页，未能确认是否已删除，请重新登录后刷新列表",
+                LoginRequiredException(loginUrl)
+            )
+            postResp.statusCode == 408 || postResp.statusCode in 500..599 -> PmDeleteUnconfirmedException(
+                "删除请求返回 HTTP ${postResp.statusCode}，未能确认结果，请刷新列表核实"
+            )
+            postResp.statusCode !in 200..299 -> IOException("删除失败 (HTTP ${postResp.statusCode})")
+            else -> null
+        }
+    }
+    if (postError != null) {
+        throw postError
+    }
+
+    val (updatedList, targetStillPresent) = try {
+        val verifyResp = fetchGet(listUrl)
+        withContext(parseDispatcher) {
+            val parsed = parsePrivateMessagesResponse(
+                resp = verifyResp,
+                outbox = isOutbox,
+                listUrl = listUrl,
+                loginUrl = loginUrl
+            )
+            val stillPresent = parsed.any { it.id == targetId } ||
+                ForumParser.hasPmTarget(verifyResp.body, targetId, targetUrl)
+            parsed to stillPresent
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: CloudflareChallengeException) {
+        throw PmDeleteUnconfirmedException(
+            "删除请求已提交，但重新读取列表时触发安全验证，未能确认结果，请完成验证后刷新列表",
+            e
+        )
+    } catch (e: LoginRequiredException) {
+        throw PmDeleteUnconfirmedException(
+            "删除请求已提交，但重新读取列表时需要登录，未能确认结果，请重新登录后刷新列表",
+            e
+        )
+    } catch (e: PmParseException) {
+        throw PmDeleteUnconfirmedException(
+            "删除请求已提交，但无法解析最新列表，未能确认结果，请刷新列表核实：${e.message}",
+            e
+        )
+    } catch (e: IOException) {
+        throw PmDeleteUnconfirmedException(
+            "删除请求已提交，但重新读取列表失败，未能确认结果，请刷新列表核实：${e.message ?: "网络错误"}",
+            e
+        )
+    }
+    if (targetStillPresent) {
+        throw IOException("删除失败：私信仍在列表中")
+    }
+    return updatedList
+}
+
+internal fun parseSubmitPublicPostResponse(
+    resp: WebViewHttpResponse,
+    topicId: Int,
+    challengeUrl: String,
+    loginUrl: String
+): SubmitPostResult {
+    if (ForumParser.isCloudflareChallenge(resp.body)) {
+        throw CloudflareChallengeException(challengeUrl)
+    }
+    val json = runCatching { JSONObject(resp.body) }.getOrNull()
+    if (json == null) {
+        if (ForumParser.isLoginPage(resp.body, resp.finalUrl)) {
+            throw LoginRequiredException(loginUrl)
+        }
+        throw IOException("发布失败 (HTTP ${resp.statusCode})：${resp.body.take(80).ifBlank { "请确认已登录" }}")
+    }
+    val err = json.optInt("ERROR", 0)
+    if (err <= 0) {
+        val reason = when (err) {
+            -2 -> "该主题已锁定或无权操作 (错误码 -2)"
+            -6 -> "发帖/回帖过于频繁，请稍后再试"
+            -9 -> "包含不支持的外链图床地址"
+            -33 -> "当前帐号暂无权限操作"
+            else -> "发布失败 (错误码 $err)"
+        }
+        throw IOException(reason)
+    }
+    return SubmitPostResult(
+        topicId = json.optInt("TID", topicId),
+        page = json.optInt("PAGE", 1),
+        postId = json.optString("PID", "")
+    )
 }

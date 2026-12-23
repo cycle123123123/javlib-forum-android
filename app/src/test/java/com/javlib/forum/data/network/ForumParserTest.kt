@@ -670,4 +670,181 @@ class ForumParserTest {
         val p3 = ForumParser.parseUserProfile(ambiguousRawHtml, "carol")
         assertFalse(p3.isBlocked)
     }
+
+    @Test
+    fun `parseTopicDetail preserves originalBbcode integrity alongside rendered posttext and guards table id`() {
+        val rawBbcode = "  第一行 [b]粗体[/b]\n[quote=alice]引用\n换行[/quote]\n  [img]https://example.com/pic.jpg[/img]  "
+        val html = """
+            <div class="boxtitle"><a class="topictitle">BBCode 原文完整性</a></div>
+            <div id="publicposts">
+              <table class="post" id="post_12345">
+                <tr>
+                  <td class="info"><div class="userid"><a href="user.php?u=alice">alice</a></div></td>
+                  <td class="t">
+                    <div class="posttext">第一行 <b>粗体</b></div>
+                    <textarea class="hidden">$rawBbcode</textarea>
+                  </td>
+                </tr>
+              </table>
+              <table class="post" id="comment_99">
+                <tr>
+                  <td class="info"><div class="userid"><a href="user.php?u=bob">bob</a></div></td>
+                  <td class="t">
+                    <textarea>[b]非post_前缀表格[/b]</textarea>
+                  </td>
+                </tr>
+              </table>
+              <table class="post" id="post_12346">
+                <tr>
+                  <td class="info"><div class="userid"><a href="user.php?u=carol">carol</a></div></td>
+                  <td class="t">
+                    <div class="posttext">仅DOM无textarea</div>
+                  </td>
+                </tr>
+              </table>
+            </div>
+        """.trimIndent()
+
+        val detail = ForumParser.parseTopicDetail(
+            html = html,
+            topicId = 500,
+            fallbackBoardId = 11,
+            fallbackPage = 1,
+            baseOrigin = "https://www.f101w.com"
+        )
+
+        assertEquals(3, detail.posts.size)
+        assertEquals(rawBbcode, detail.posts[0].originalBbcode)
+        assertEquals(listOf(PostBlock.Text("第一行 粗体")), detail.posts[0].blocks)
+        assertNull(detail.posts[1].originalBbcode)
+        assertNull(detail.posts[2].originalBbcode)
+    }
+
+    @Test
+    fun `parseTopicDetail preserves exact inline media and block order for bbcode and DOM`() {
+        val html = """
+            <div class="boxtitle"><a class="topictitle">混排顺序测试</a></div>
+            <div id="publicposts">
+              <table class="post" id="post_2001">
+                <tr>
+                  <td class="info"><div class="userid"><a href="user.php?u=alice">alice</a></div></td>
+                  <td class="t">
+                    <textarea>前导文字 [img]https://img.example.com/1.jpg[/img] 中间文字 https://cdn.example.com/2.gif 参考 https://example.com/page [quote=bob]引用内容[/quote] 尾随文字 [hide]隐藏[/hide] https://cdn.example.com/3.webp</textarea>
+                  </td>
+                </tr>
+              </table>
+              <table class="post" id="post_2002">
+                <tr>
+                  <td class="info"><div class="userid"><a href="user.php?u=bob">bob</a></div></td>
+                  <td class="t">
+                    <div class="posttext">DOM前导<img src="/img/flags/jp.png" /><img src="https://img.example.com/a.png" />链接前<a href="https://img.example.com/b.jpg">看图</a>然后<a href="https://example.com/info">详情页</a>最后 https://cdn.example.com/c.gif</div>
+                  </td>
+                </tr>
+              </table>
+            </div>
+        """.trimIndent()
+
+        val detail = ForumParser.parseTopicDetail(
+            html = html,
+            topicId = 501,
+            fallbackBoardId = 11,
+            fallbackPage = 1,
+            baseOrigin = "https://www.f101w.com"
+        )
+
+        assertEquals(2, detail.posts.size)
+        assertEquals(
+            listOf(
+                PostBlock.Text("前导文字"),
+                PostBlock.Image("https://img.example.com/1.jpg"),
+                PostBlock.Text("中间文字"),
+                PostBlock.Image("https://cdn.example.com/2.gif"),
+                PostBlock.Text("参考"),
+                PostBlock.Link("https://example.com/page"),
+                PostBlock.Quote("bob", "引用内容"),
+                PostBlock.Text("尾随文字"),
+                PostBlock.Hidden("隐藏"),
+                PostBlock.Image("https://cdn.example.com/3.webp")
+            ),
+            detail.posts[0].blocks
+        )
+        assertEquals(
+            listOf(
+                PostBlock.Text("DOM前导"),
+                PostBlock.Image("https://img.example.com/a.png"),
+                PostBlock.Text("链接前看图"),
+                PostBlock.Image("https://img.example.com/b.jpg"),
+                PostBlock.Text("然后详情页"),
+                PostBlock.Link("https://example.com/info"),
+                PostBlock.Text("最后"),
+                PostBlock.Image("https://cdn.example.com/c.gif")
+            ),
+            detail.posts[1].blocks
+        )
+    }
+
+    @Test
+    fun `parsePmList, parsePmDetail, and parsePmDeleteForm handle outbox, fallback containers, and custom checkboxes`() {
+        val outboxHtml = """
+            <div id="rightcolumn">
+              <form method="post" action="pm_outbox.php?456">
+                <input type="hidden" name="csrf" value="xyz" />
+                <table class="pmlist">
+                  <tr id="header"><th>选</th><th>收件人</th><th>标题</th><th>日期</th></tr>
+                  <tr><td colspan="2">忽略短行</td></tr>
+                  <tr>
+                    <td><input type="checkbox" name="delete_ids[]" value="out_77" /></td>
+                    <td>carol</td>
+                    <td><a href="pm_read.php?id=77">   </a></td>
+                    <td>2026-03-10</td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" name="delete_ids[]" value="out_88" /></td>
+                    <td>dave</td>
+                    <td><a href="pm_read.php?id=88">发件主题</a></td>
+                    <td>2026-03-11</td>
+                  </tr>
+                </table>
+              </form>
+            </div>
+        """.trimIndent()
+
+        val outbox = ForumParser.parsePmList(outboxHtml)
+        assertEquals(1, outbox.size)
+        assertEquals("out_88", outbox[0].id)
+        assertEquals("dave", outbox[0].senderOrRecipient)
+        assertEquals("发件主题", outbox[0].subject)
+        assertFalse(outbox[0].unread)
+
+        val (deleteAction, deleteFields) = ForumParser.parsePmDeleteForm(outboxHtml, "out_88")
+        assertEquals("pm_outbox.php?456", deleteAction)
+        assertEquals("xyz", deleteFields["csrf"])
+        assertEquals("out_88", deleteFields["delete_ids[]"])
+
+        val pmTextContainerHtml = """
+            <div id="rightcolumn">
+              <div class="boxtitle">私人訊息 :: 繁体标题</div>
+              <div id="pm_text">第一句<br>第二句</div>
+            </div>
+        """.trimIndent()
+        val detailFromPmText = ForumParser.parsePmDetail(pmTextContainerHtml, outbox[0], isOutbox = true)
+        assertTrue(detailFromPmText.isOutbox)
+        assertEquals("繁体标题", detailFromPmText.subject)
+        assertTrue(detailFromPmText.body.contains("第一句"))
+        assertTrue(detailFromPmText.body.contains("\n"))
+        assertTrue(detailFromPmText.body.contains("第二句"))
+
+        val tableFallbackHtml = """
+            <div id="rightcolumn">
+              <table>
+                <tr><td>收件人: dave</td></tr>
+                <tr><td>標題: 发件主题</td></tr>
+                <tr><td>表格正文内容</td></tr>
+              </table>
+            </div>
+        """.trimIndent()
+        val detailFromTable = ForumParser.parsePmDetail(tableFallbackHtml, outbox[0], isOutbox = true)
+        assertEquals("发件主题", detailFromTable.subject)
+        assertEquals("表格正文内容", detailFromTable.body)
+    }
 }

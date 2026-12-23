@@ -101,7 +101,8 @@ fun FavUsersScreen(
     onRefresh: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
     onPmUser: (String) -> Unit,
-    onRemoveUser: (SocialUserItem) -> Unit
+    onRemoveUser: (SocialUserItem) -> Unit,
+    isMutating: Boolean = false
 ) {
     Column(
         modifier = Modifier
@@ -195,10 +196,10 @@ fun FavUsersScreen(
                                     )
                                     Text(
                                         text = "取关",
-                                        color = IosColors.Red,
+                                        color = if (!isMutating) IosColors.Red else IosColors.Muted,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable { onRemoveUser(user) }
+                                        modifier = Modifier.clickable(enabled = !isMutating) { onRemoveUser(user) }
                                     )
                                 }
                             }
@@ -220,8 +221,10 @@ fun SignatureScreen(
     error: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: (String) -> Unit,
+    isMutating: Boolean = false
 ) {
+    val isBusy = isLoading || isMutating
     var draft by remember(page?.currentSignature) { mutableStateOf(page?.currentSignature.orEmpty()) }
 
     Column(
@@ -233,8 +236,8 @@ fun SignatureScreen(
         SocialTopBar(
             title = "论坛个性签名",
             onBack = onBack,
-            trailingText = if (isLoading) "保存中" else "保存",
-            trailingEnabled = !isLoading && page != null,
+            trailingText = if (isBusy) "保存中" else "保存",
+            trailingEnabled = !isBusy && page != null,
             onTrailingClick = { onSave(draft) }
         )
 
@@ -311,7 +314,7 @@ fun SignatureScreen(
                 item {
                     Button(
                         onClick = { onSave(draft) },
-                        enabled = !isLoading,
+                        enabled = !isBusy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp),
@@ -319,7 +322,7 @@ fun SignatureScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
                     ) {
                         Text(
-                            text = if (isLoading) "正在保存..." else "保存个性签名",
+                            text = if (isBusy) "正在保存..." else "保存个性签名",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -338,8 +341,10 @@ fun BlacklistScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onAddUser: (String) -> Unit,
-    onRemoveUser: (SocialUserItem) -> Unit
+    onRemoveUser: (SocialUserItem) -> Unit,
+    isMutating: Boolean = false
 ) {
+    val isBusy = isLoading || isMutating
     var inputUser by remember { mutableStateOf("") }
 
     Column(
@@ -400,8 +405,8 @@ fun BlacklistScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (inputUser.isNotBlank()) IosColors.Red else IosColors.Fill)
-                                        .clickable(enabled = inputUser.isNotBlank() && !isLoading) {
+                                        .background(if (inputUser.isNotBlank() && !isBusy) IosColors.Red else IosColors.Fill)
+                                        .clickable(enabled = inputUser.isNotBlank() && !isBusy) {
                                             val target = inputUser.trim()
                                             inputUser = ""
                                             onAddUser(target)
@@ -410,7 +415,7 @@ fun BlacklistScreen(
                                 ) {
                                     Text(
                                         text = "屏蔽",
-                                        color = if (inputUser.isNotBlank()) Color.White else IosColors.Muted,
+                                        color = if (inputUser.isNotBlank() && !isBusy) Color.White else IosColors.Muted,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -456,10 +461,10 @@ fun BlacklistScreen(
                                     }
                                     Text(
                                         text = "移除",
-                                        color = IosColors.Red,
+                                        color = if (!isMutating) IosColors.Red else IosColors.Muted,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable { onRemoveUser(user) }
+                                        modifier = Modifier.clickable(enabled = !isMutating) { onRemoveUser(user) }
                                     )
                                 }
                                 if (idx < page.users.lastIndex) {

@@ -58,7 +58,7 @@ import org.json.JSONObject
 fun WebViewModalScreen(
     task: WebViewTask,
     sessionStore: SessionStore,
-    onClose: (message: String?, capturedAccountHtml: String?) -> Unit
+    onClose: (message: String?, capturedAccountHtml: String?, finalUrl: String?) -> Unit
 ) {
     val context = LocalContext.current
     var progress by remember { mutableIntStateOf(0) }
@@ -95,7 +95,7 @@ fun WebViewModalScreen(
             else -> {
                 canGoBack = false
                 syncMirrorCookiesIfNeeded(currentUrl)
-                onClose(null, null)
+                onClose(null, null, currentUrl)
             }
         }
     }
@@ -123,7 +123,7 @@ fun WebViewModalScreen(
                     modifier = Modifier.clickable {
                         dismissCustomView()
                         syncMirrorCookiesIfNeeded(currentUrl)
-                        onClose(null, null)
+                        onClose(null, null, currentUrl)
                     }
                 )
                 Text(
@@ -147,7 +147,8 @@ fun WebViewModalScreen(
                         syncMirrorCookiesIfNeeded(currentUrl)
                         onClose(
                             if (isMirrorTask) "已同步当前 Cookie" else null,
-                            null
+                            null,
+                            currentUrl
                         )
                     }
                 )
@@ -393,11 +394,11 @@ fun WebViewModalScreen(
                                                 if (task.autoCloseOnLogin && isLoggedIn) {
                                                     autoClosed = true
                                                     syncMirrorCookiesIfNeeded(loadedUrl, view.settings.userAgentString)
-                                                    onClose("登录成功，已自动同步会话", capturedHtml)
+                                                    onClose("登录成功，已自动同步会话", capturedHtml, loadedUrl)
                                                 } else if (task.autoCloseOnCloudflarePass && hasPage) {
                                                     autoClosed = true
                                                     syncMirrorCookiesIfNeeded(loadedUrl, view.settings.userAgentString)
-                                                    onClose("安全验证已通过，Cookie 已同步", capturedHtml)
+                                                    onClose("安全验证已通过，Cookie 已同步", capturedHtml, loadedUrl)
                                                 }
                                             }
                                         } catch (e: Exception) {

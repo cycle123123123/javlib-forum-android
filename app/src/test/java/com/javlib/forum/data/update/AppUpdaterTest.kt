@@ -1,11 +1,15 @@
 package com.javlib.forum.data.update
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.CookieJar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class AppUpdaterTest {
 
@@ -71,5 +75,122 @@ class AppUpdaterTest {
             }
         """.trimIndent()
         assertNull(AppUpdater.parseLatestReleaseJson(json))
+    }
+
+    @Test
+    fun `parseLatestReleaseJson returns null for missing apk url, empty assets, blank tag, or invalid json`() {
+        val emptyApkUrl = """
+            {
+              "tag_name": "v1.2.0",
+              "assets": [
+                {
+                  "name": "javlib-forum-v1.2.0.apk",
+                  "size": 1234,
+                  "browser_download_url": "   "
+                }
+              ]
+            }
+        """.trimIndent()
+        assertNull(AppUpdater.parseLatestReleaseJson(emptyApkUrl))
+
+        val emptyAssets = """{"tag_name": "v1.2.0", "assets": []}"""
+        assertNull(AppUpdater.parseLatestReleaseJson(emptyAssets))
+
+        val noAssetsField = """{"tag_name": "v1.2.0"}"""
+        assertNull(AppUpdater.parseLatestReleaseJson(noAssetsField))
+
+        val blankTag = """
+            {
+              "tag_name": " ",
+              "assets": [{"name": "app.apk", "browser_download_url": "https://example.com/app.apk"}]
+            }
+        """.trimIndent()
+        assertNull(AppUpdater.parseLatestReleaseJson(blankTag))
+
+        assertNull(AppUpdater.parseLatestReleaseJson("{not-valid-json"))
+    }
+
+    @Test
+    fun `installApkWithRoot fails fast when apk file is missing or empty`() = runBlocking {
+        val tempDir = Files.createTempDirectory("updater_test_").toFile()
+        try {
+            val missingFile = File(tempDir, "missing.apk")
+            val missingResult = AppUpdater.installApkWithRoot(missingFile)
+            assertFalse(missingResult.success)
+            assertEquals("安装包文件不存在", missingResult.output)
+
+            val emptyFile = File(tempDir, "empty.apk").apply { writeBytes(ByteArray(0)) }
+            val emptyResult = AppUpdater.installApkWithRoot(emptyFile)
+            assertFalse(emptyResult.success)
+            assertEquals("安装包文件不存在", emptyResult.output)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `validateApkMetadata enforces package, non-empty matching certificates, and no downgrade`() {
+        val pkg = "com.javlib.forum"
+        val certs = setOf("aabbccdd")
+
+        assertFalse(AppUpdater.validateApkMetadata(pkg, 2L, certs, null).valid)
+        assertFalse(
+            AppUpdater.validateApkMetadata(
+                pkg, 2L, certs, ParsedApkMetadata("com.evil.app", 3L, certs)
+            ).valid
+        )
+        assertFalse(
+            AppUpdater.validateApkMetadata(
+                pkg, 2L, emptySet(), ParsedApkMetadata(pkg, 3L, certs)
+            ).valid
+        )
+        assertFalse(
+            AppUpdater.validateApkMetadata(
+                pkg, 2L, certs, ParsedApkMetadata(pkg, 3L, emptySet())
+            ).valid
+        )
+        assertFalse(
+            AppUpdater.validateApkMetadata(
+                pkg, 2L, certs, ParsedApkMetadata(pkg, 3L, setOf("11223344"))
+            ).valid
+        )
+        val downgrade = AppUpdater.validateApkMetadata(
+            pkg, 5L, certs, ParsedApkMetadata(pkg, 4L, certs)
+        )
+        assertFalse(downgrade.valid)
+        assertTrue(downgrade.errorMessage!!.contains("降级"))
+
+        assertTrue(
+            AppUpdater.validateApkMetadata(
+                pkg, 2L, certs, ParsedApkMetadata(pkg, 3L, certs)
+            ).valid
+        )
+        assertTrue(
+            AppUpdater.validateApkMetadata(
+                pkg, 2L, certs, ParsedApkMetadata(pkg, 2L, certs)
+            ).valid
+        )
+    }
+
+    @Test
+    fun `updaterHttpClient is isolated from image headers and cookies`() {
+        val client = AppUpdater.updaterHttpClient
+        assertEquals(CookieJar.NO_COOKIES, client.cookieJar)
+        assertTrue(client.interceptors.isEmpty())
+    }
+
+    @Test
+    fun `digestSigningCertificates rejects empty cert bytes and hashes valid certs`() {
+        var threw = false
+        try {
+            AppUpdater.digestSigningCertificates(listOf(ByteArray(0)))
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+
+        val digests = AppUpdater.digestSigningCertificates(listOf(byteArrayOf(1, 2, 3, 4)))
+        assertEquals(1, digests.size)
+        assertEquals(64, digests.first().length)
     }
 }

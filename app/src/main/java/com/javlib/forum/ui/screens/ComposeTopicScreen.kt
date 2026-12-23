@@ -12,16 +12,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,13 +43,18 @@ import com.javlib.forum.ui.theme.IosSegmentedControl
 fun ComposeTopicScreen(
     boards: List<ForumBoard>,
     selectedBoardId: Int,
+    title: String,
+    body: String,
+    isSubmitting: Boolean,
+    error: String?,
     onSelectBoard: (Int) -> Unit,
+    onTitleChange: (String) -> Unit,
+    onBodyChange: (String) -> Unit,
     onCancel: () -> Unit,
-    onPublish: (Int, String, String) -> Unit
+    onPublish: () -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var modeIndex by remember { mutableIntStateOf(0) } // 0 = edit, 1 = preview
+    var modeIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = edit, 1 = preview
+    val canPublish = !isSubmitting && title.isNotBlank() && body.isNotBlank()
 
     Column(
         modifier = Modifier
@@ -77,15 +83,27 @@ fun ComposeTopicScreen(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Text(
-                text = "发布",
-                color = if (title.isNotBlank() && body.isNotBlank()) IosColors.Blue else IosColors.Muted,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(enabled = title.isNotBlank() && body.isNotBlank()) {
-                    onPublish(selectedBoardId, title.trim(), body.trim())
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(enabled = canPublish) {
+                    onPublish()
                 }
-            )
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = IosColors.Blue
+                    )
+                }
+                Text(
+                    text = if (isSubmitting) "发布中..." else "发布",
+                    color = if (canPublish) IosColors.Blue else IosColors.Muted,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
         IosHairline()
 
@@ -97,6 +115,45 @@ fun ComposeTopicScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (isSubmitting) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(IosColors.BlueSoft)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = IosColors.Blue
+                    )
+                    Text(
+                        text = "正在发布新主题，请稍候…（取消会关闭草稿，但不会中断已发出的请求）",
+                        color = IosColors.Blue,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            } else if (!error.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(IosColors.RedSoft)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = error,
+                        color = IosColors.Red,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+
             // Board Picker Card
             IosGroupedCard {
                 Column(
@@ -119,7 +176,7 @@ fun ComposeTopicScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(if (selected) IosColors.Blue else IosColors.Fill)
-                                    .clickable { onSelectBoard(board.id) }
+                                    .clickable(enabled = !isSubmitting) { onSelectBoard(board.id) }
                                     .padding(horizontal = 14.dp, vertical = 6.dp)
                             ) {
                                 Text(
@@ -155,7 +212,8 @@ fun ComposeTopicScreen(
                         }
                         BasicTextField(
                             value = title,
-                            onValueChange = { if (it.length <= 60) title = it },
+                            onValueChange = onTitleChange,
+                            enabled = !isSubmitting,
                             singleLine = true,
                             textStyle = TextStyle(
                                 color = IosColors.Label,
@@ -196,7 +254,8 @@ fun ComposeTopicScreen(
                             }
                             BasicTextField(
                                 value = body,
-                                onValueChange = { if (it.length <= 18000) body = it },
+                                onValueChange = onBodyChange,
+                                enabled = !isSubmitting,
                                 textStyle = TextStyle(
                                     color = IosColors.Label,
                                     fontSize = 14.sp,
@@ -257,12 +316,16 @@ fun ComposeTopicScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(IosColors.Surface)
-                        .clickable { body += tag }
+                        .clickable(enabled = !isSubmitting) {
+                            if (body.length + tag.length <= 18000) {
+                                onBodyChange(body + tag)
+                            }
+                        }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = label,
-                        color = IosColors.Label,
+                        color = if (isSubmitting) IosColors.Muted else IosColors.Label,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
