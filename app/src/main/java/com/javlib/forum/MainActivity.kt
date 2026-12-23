@@ -7,31 +7,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -41,45 +26,30 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.javlib.forum.data.network.ForumLinkTarget
-import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.session.AppStateStore
-import com.javlib.forum.data.session.isAccountAuthMirrorUrl
 import com.javlib.forum.data.update.AppUpdateCoordinator
-import com.javlib.forum.ui.screens.AccountScreen
+import com.javlib.forum.ui.app.ComposeTopicLayer
+import com.javlib.forum.ui.app.IosBottomTabBar
+import com.javlib.forum.ui.app.MainTabContent
+import com.javlib.forum.ui.app.PmComposeModalLayer
+import com.javlib.forum.ui.app.PmDetailLayer
+import com.javlib.forum.ui.app.SocialSubPageLayer
+import com.javlib.forum.ui.app.TopicDetailLayer
+import com.javlib.forum.ui.app.UserProfileLayer
 import com.javlib.forum.ui.screens.AppUpdateDialogHost
-import com.javlib.forum.ui.screens.BlacklistScreen
-import com.javlib.forum.ui.screens.CommentedListScreen
-import com.javlib.forum.ui.screens.ComposeTopicScreen
-import com.javlib.forum.ui.screens.FavUsersScreen
-import com.javlib.forum.ui.screens.ForumFeedScreen
-import com.javlib.forum.ui.screens.LibraryScreen
-import com.javlib.forum.ui.screens.PmComposeModalScreen
-import com.javlib.forum.ui.screens.PmDetailScreen
-import com.javlib.forum.ui.screens.PmScreen
-import com.javlib.forum.ui.screens.SignatureScreen
-import com.javlib.forum.ui.screens.TopicDetailScreen
-import com.javlib.forum.ui.screens.UserProfileScreen
 import com.javlib.forum.ui.screens.WebViewModalScreen
 import com.javlib.forum.ui.theme.IosColors
-import com.javlib.forum.ui.theme.IosHairline
 import com.javlib.forum.ui.theme.IosLightTheme
 import com.javlib.forum.ui.viewmodel.AccountViewModel
 import com.javlib.forum.ui.viewmodel.FeedViewModel
 import com.javlib.forum.ui.viewmodel.MainTab
 import com.javlib.forum.ui.viewmodel.PmViewModel
-import com.javlib.forum.ui.viewmodel.SocialSubPage
 import com.javlib.forum.ui.viewmodel.TopicViewModel
 import com.javlib.forum.ui.viewmodel.UserProfileViewModel
 
@@ -248,436 +218,132 @@ private fun JavLibForumApp(
                     .padding(innerPadding)
             ) {
                 saveableStateHolder.SaveableStateProvider(feedState.activeTab) {
-                    when (feedState.activeTab) {
-                        MainTab.FORUM -> ForumFeedScreen(
-                            state = feedState,
-                            mirrorHost = sessionState.mirrorHost,
-                            searchHistory = sessionState.searchHistory,
-                            onSelectBoard = { feedViewModel.selectBoard(it) },
-                            onSearchChange = { feedViewModel.updateBoardSearch(it) },
-                            onSearchSubmit = { feedViewModel.submitBoardSearch() },
-                            onSearchClear = { feedViewModel.clearBoardSearch() },
-                            onSelectSearchHistory = { kw ->
-                                feedViewModel.updateBoardSearch(kw)
-                                feedViewModel.submitBoardSearch()
-                            },
-                            onRemoveSearchHistory = { kw -> feedViewModel.removeSearchHistoryItem(kw) },
-                            onClearSearchHistory = { feedViewModel.clearSearchHistory() },
-                            onOpenAuthorProfile = { username -> userProfileViewModel.openUserProfile(username) },
-                            onRefresh = { feedViewModel.loadBoardTopics(feedState.activeBoardId, 1) },
-                            onOpenTopic = { topic ->
-                                val bName = feedState.boards.find { it.id == topic.boardId }?.name ?: "大众论坛"
-                                topicViewModel.openTopic(topic.id, topic.boardId, 1, bName)
-                            },
-                            onLoadPage = { page -> feedViewModel.loadBoardTopics(feedState.activeBoardId, page) },
-                            onOpenCompose = { feedViewModel.openComposeTopic() },
-                            onOpenVerify = { appStateStore.openCloudflareWebView() }
-                        )
-
-                        MainTab.SAVED -> LibraryScreen(
-                            bookmarks = sessionState.bookmarks,
-                            history = sessionState.history,
-                            isCheckingBookmarks = sessionState.isCheckingBookmarks,
-                            bookmarkCheckProgress = sessionState.bookmarkCheckProgress,
-                            onCheckBookmarksUpdates = { appStateStore.checkBookmarksUpdates() },
-                            onOpenRecord = { rec ->
-                                val targetPage = if (rec.hasUpdate && rec.latestTotalPages > 0) {
-                                    rec.latestTotalPages
-                                } else {
-                                    rec.lastPage
-                                }
-                                topicViewModel.openTopic(rec.topicId, rec.boardId, targetPage, rec.boardName)
-                            },
-                            onRemoveBookmark = { tid -> appStateStore.removeBookmark(tid) },
-                            onClearHistory = { appStateStore.clearHistory() }
-                        )
-
-                        MainTab.PM -> PmScreen(
-                            state = pmState,
-                            onSwitchBox = { outbox -> pmViewModel.loadPrivateMessages(outbox) },
-                            onOpenCompose = { pmViewModel.openPmCompose() },
-                            onCloseCompose = { pmViewModel.closePmCompose() },
-                            onRecipientChange = { pmViewModel.updatePmRecipientDraft(it) },
-                            onSubjectChange = { pmViewModel.updatePmSubjectDraft(it) },
-                            onBodyChange = { pmViewModel.updatePmBodyDraft(it) },
-                            onSendPm = { pmViewModel.sendPrivateMessage() },
-                            onOpenPmDetail = { pm -> pmViewModel.openPmDetail(pm) },
-                            onOpenLogin = { appStateStore.openLoginWebView() },
-                            onRetry = { pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox) }
-                        )
-
-                        MainTab.ACCOUNT -> AccountScreen(
-                            state = sessionState,
-                            onOpenLogin = { appStateStore.openLoginWebView() },
-                            onOpenVerify = { appStateStore.openCloudflareWebView() },
-                            onRetryAccount = { appStateStore.loadAccountProfile() },
-                            onOpenSocial = { sub -> accountViewModel.openSocialPage(sub) },
-                            onSwitchMirror = { host -> appStateStore.switchMirror(host) },
-                            onSwitchLanguage = { lang ->
-                                feedViewModel.clearSearchDraft()
-                                appStateStore.switchLanguage(lang)
-                            },
-                            onToggleDarkMode = { enabled -> appStateStore.toggleDarkMode(enabled) },
-                            onToggleTextOnly = { enabled -> appStateStore.toggleTextOnlyMode(enabled) },
-                            onOpenWebPage = { title, url ->
-                                appStateStore.openInAppWebView(
-                                    title = title,
-                                    relativeOrFullUrl = url,
-                                    refreshOnClose = isAccountAuthMirrorUrl(
-                                        appStateStore.sessionStore.buildUrl(url),
-                                        appStateStore.sessionStore.mirrorHost
-                                    )
-                                )
-                            },
-                            updateCoordinator = updateCoordinator
-                        )
-                    }
+                    MainTabContent(
+                        activeTab = feedState.activeTab,
+                        feedState = feedState,
+                        pmState = pmState,
+                        sessionState = sessionState,
+                        updateCoordinator = updateCoordinator,
+                        feedViewModel = feedViewModel,
+                        pmViewModel = pmViewModel,
+                        appStateStore = appStateStore,
+                        onOpenAuthorProfile = { username -> userProfileViewModel.openUserProfile(username) },
+                        onOpenTopic = { topicId, boardId, page, boardName ->
+                            topicViewModel.openTopic(topicId, boardId, page, boardName)
+                        },
+                        onOpenSocial = { sub -> accountViewModel.openSocialPage(sub) },
+                        onSwitchLanguage = { lang ->
+                            feedViewModel.clearSearchDraft()
+                            appStateStore.switchLanguage(lang)
+                        }
+                    )
                 }
             }
         }
 
         // Layer 2: Social SubPages
         if (socialPage != null) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = IosColors.Background
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    when (socialPage) {
-                        SocialSubPage.FAV_USERS -> FavUsersScreen(
-                            page = accountState.favUsersPage,
-                            isLoading = accountState.isLoadingSocial,
-                            error = accountState.socialError,
-                            onBack = { accountViewModel.closeSocialPage() },
-                            onRefresh = { accountViewModel.loadFavUsers() },
-                            onOpenUserProfile = { username -> userProfileViewModel.openUserProfile(username) },
-                            onPmUser = { username -> pmViewModel.openPmModal(username) },
-                            onRemoveUser = { user -> accountViewModel.removeFavUser(user) },
-                            isMutating = accountState.isMutatingSocial
-                        )
-
-                        SocialSubPage.SIGNATURE -> SignatureScreen(
-                            page = accountState.signaturePage,
-                            isLoading = accountState.isLoadingSocial,
-                            error = accountState.socialError,
-                            onBack = { accountViewModel.closeSocialPage() },
-                            onRefresh = { accountViewModel.loadSignature() },
-                            onSave = { text -> accountViewModel.saveSignature(text) },
-                            isMutating = accountState.isMutatingSocial
-                        )
-
-                        SocialSubPage.BLACKLIST -> BlacklistScreen(
-                            page = accountState.blacklistPage,
-                            isLoading = accountState.isLoadingSocial,
-                            error = accountState.socialError,
-                            onBack = { accountViewModel.closeSocialPage() },
-                            onRefresh = { accountViewModel.loadBlacklist() },
-                            onAddUser = { name -> accountViewModel.addBlacklistUser(name) },
-                            onRemoveUser = { user -> accountViewModel.removeBlacklistUser(user) },
-                            isMutating = accountState.isMutatingSocial
-                        )
-
-                        SocialSubPage.COMMENTED -> CommentedListScreen(
-                            page = accountState.commentedListPage,
-                            isLoading = accountState.isLoadingSocial,
-                            error = accountState.socialError,
-                            onBack = { accountViewModel.closeSocialPage() },
-                            onRefresh = { accountViewModel.loadCommentedList(1) },
-                            onLoadPage = { p -> accountViewModel.loadCommentedList(p) },
-                            onOpenItem = { item ->
-                                when (val target = ForumParser.parseForumLink(item.url)) {
-                                    is ForumLinkTarget.Topic -> {
-                                        accountViewModel.closeSocialPage()
-                                        topicViewModel.openTopic(topicId = target.topicId, page = target.page)
-                                    }
-                                    is ForumLinkTarget.Board -> {
-                                        accountViewModel.closeSocialPage()
-                                        topicViewModel.closeAllTopics()
-                                        feedViewModel.selectBoard(target.boardId, switchToForumTab = true, page = target.page)
-                                    }
-                                    null -> if (item.url.isNotBlank()) {
-                                        appStateStore.openInAppWebView(item.title, item.url)
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-            }
+            SocialSubPageLayer(
+                socialPage = socialPage,
+                accountState = accountState,
+                accountViewModel = accountViewModel,
+                onOpenUserProfile = { username -> userProfileViewModel.openUserProfile(username) },
+                onPmUser = { username -> pmViewModel.openPmModal(username) },
+                onOpenTopic = { topicId, page ->
+                    topicViewModel.openTopic(topicId = topicId, page = page)
+                },
+                onOpenBoard = { boardId, page ->
+                    topicViewModel.closeAllTopics()
+                    feedViewModel.selectBoard(boardId, switchToForumTab = true, page = page)
+                },
+                onOpenWebView = { title, url -> appStateStore.openInAppWebView(title, url) }
+            )
         }
 
         // Layer 3: Topic Detail
         if (openDetail != null) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = IosColors.Background
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    TopicDetailScreen(
-                        detail = openDetail,
-                        currentUsername = if (sessionState.userProfile.loggedIn) sessionState.userProfile.username else "",
-                        isLoading = topicState.isLoadingTopic,
-                        isSubmittingReply = topicState.isSubmittingReply,
-                        replyError = topicState.replyError,
-                        error = topicState.topicError,
-                        textOnlyMode = sessionState.textOnlyMode,
-                        isBookmarked = sessionState.bookmarks.any { it.topicId == openDetail.topicId },
-                        opAuthor = topicState.currentTopicOpAuthor,
-                        expandedHiddenKeys = topicState.expandedHiddenKeys,
-                        followedAuthors = sessionState.followedAuthors,
-                        blockedAuthors = sessionState.blockedAuthors,
-                        authorFilter = topicState.authorFilter,
-                        httpClient = appStateStore.repository.httpClient,
-                        pendingScrollTarget = topicState.pendingScrollTarget,
-                        onScrollPositionChanged = { pk, idx, offset ->
-                            topicViewModel.updateCurrentScrollPosition(pk, idx, offset)
-                        },
-                        onScrollTargetConsumed = { token ->
-                            topicViewModel.consumeScrollTarget(token)
-                        },
-                        onAuthorFilterChange = { author -> topicViewModel.setAuthorFilter(author) },
-                        onOpenUserProfile = { author ->
-                            userProfileViewModel.openUserProfile(author, fromTopicId = openDetail.topicId)
-                        },
-                        onBack = { topicViewModel.closeTopic() },
-                        onRefresh = { topicViewModel.refreshCurrentTopic() },
-                        onToggleBookmark = { appStateStore.toggleBookmark(openDetail) },
-                        onLoadPage = { page ->
-                            topicViewModel.openTopic(openDetail.topicId, openDetail.boardId, page, openDetail.boardName)
-                        },
-                        onToggleHidden = { key -> topicViewModel.toggleHiddenBlock(key) },
-                        onOpenWebView = {
-                            appStateStore.openInAppWebView(
-                                title = "主题 #${openDetail.topicId}",
-                                relativeOrFullUrl = "publictopic.php?id=${openDetail.topicId}&page=${openDetail.currentPage}"
-                            )
-                        },
-                        onOpenLink = { url ->
-                            when (val target = ForumParser.parseForumLink(url)) {
-                                is ForumLinkTarget.Topic -> {
-                                    topicViewModel.openTopic(
-                                        topicId = target.topicId,
-                                        boardId = openDetail.boardId,
-                                        page = target.page,
-                                        fallbackBoardName = "大众论坛",
-                                        pushToBackStack = target.topicId != openDetail.topicId
-                                    )
-                                }
-                                is ForumLinkTarget.Board -> {
-                                    topicViewModel.closeAllTopics()
-                                    feedViewModel.selectBoard(
-                                        boardId = target.boardId,
-                                        switchToForumTab = true,
-                                        page = target.page
-                                    )
-                                }
-                                null -> {
-                                    appStateStore.openInAppWebView(
-                                        title = "查看链接",
-                                        relativeOrFullUrl = url
-                                    )
-                                }
-                            }
-                        },
-                        onPmUser = { author -> pmViewModel.openPmModal(author) },
-                        onFollowUser = { author -> topicViewModel.followUserFromPost(author) },
-                        onBlockUser = { author -> topicViewModel.blockUserFromPost(author) },
-                        onCopyFeedback = { msg -> appStateStore.showSnack(msg) },
-                        onClearReplyError = { topicViewModel.clearReplyError() },
-                        onSubmitReply = { draft, onDone ->
-                            topicViewModel.submitReplyNative(
-                                topicId = openDetail.topicId,
-                                boardId = openDetail.boardId,
-                                topicTitle = openDetail.replyTitle.ifBlank { "回覆: ${openDetail.title}" },
-                                jsPostId = openDetail.jsPostId,
-                                bbcodeBody = draft,
-                                onSuccess = onDone
-                            )
-                        },
-                        onEditPost = { postId, draft, onDone ->
-                            topicViewModel.editPostNative(
-                                topicId = openDetail.topicId,
-                                boardId = openDetail.boardId,
-                                topicTitle = openDetail.replyTitle.ifBlank { "回覆: ${openDetail.title}" },
-                                postId = postId,
-                                bbcodeBody = draft,
-                                onSuccess = onDone
-                            )
-                        },
-                        onOpenWebEdit = { postId ->
-                            appStateStore.openInAppWebView(
-                                title = "在网页中编辑楼层",
-                                relativeOrFullUrl = "publictopic.php?id=${openDetail.topicId}&page=${openDetail.currentPage}#post_$postId",
-                                refreshOnClose = true
-                            )
-                        },
-                        onDeletePost = { postId ->
-                            topicViewModel.deletePostNative(
-                                topicId = openDetail.topicId,
-                                boardId = openDetail.boardId,
-                                page = openDetail.currentPage,
-                                postId = postId,
-                                onTopicDeleted = { bid -> feedViewModel.loadBoardTopics(bid, 1) }
-                            )
-                        }
+            TopicDetailLayer(
+                openDetail = openDetail,
+                topicState = topicState,
+                currentUsername = if (sessionState.userProfile.loggedIn) sessionState.userProfile.username else "",
+                textOnlyMode = sessionState.textOnlyMode,
+                isBookmarked = sessionState.bookmarks.any { it.topicId == openDetail.topicId },
+                followedAuthors = sessionState.followedAuthors,
+                blockedAuthors = sessionState.blockedAuthors,
+                httpClient = appStateStore.repository.httpClient,
+                topicViewModel = topicViewModel,
+                onOpenUserProfile = { author, fromTopicId ->
+                    userProfileViewModel.openUserProfile(author, fromTopicId = fromTopicId)
+                },
+                onToggleBookmark = { appStateStore.toggleBookmark(openDetail) },
+                onOpenWebView = { title, url ->
+                    appStateStore.openInAppWebView(title = title, relativeOrFullUrl = url)
+                },
+                onOpenWebEdit = { postId ->
+                    appStateStore.openInAppWebView(
+                        title = "在网页中编辑楼层",
+                        relativeOrFullUrl = "publictopic.php?id=${openDetail.topicId}&page=${openDetail.currentPage}#post_$postId",
+                        refreshOnClose = true
                     )
-                }
-            }
+                },
+                onOpenBoard = { boardId, page ->
+                    feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
+                },
+                onPmUser = { author -> pmViewModel.openPmModal(author) },
+                onCopyFeedback = { msg -> appStateStore.showSnack(msg) },
+                onTopicDeleted = { bid -> feedViewModel.loadBoardTopics(bid, 1) }
+            )
         }
 
         // Layer 3.5: Native User Profile (from Topic, Search, or FavUsers)
         if (activeUserProfile != null) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = IosColors.Background
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    val openedFromCurrentTopic = openDetail != null &&
-                        userProfileState.openedFromTopicId == openDetail.topicId
-                    UserProfileScreen(
-                        state = userProfileState,
-                        onBack = { userProfileViewModel.closeProfile() },
-                        onRefresh = { userProfileViewModel.refreshProfile() },
-                        onPmUser = { username -> pmViewModel.openPmModal(username) },
-                        onToggleFollow = { userProfileViewModel.toggleFollow() },
-                        onToggleBlock = { userProfileViewModel.toggleBlock() },
-                        onFilterTopicAuthor = if (openedFromCurrentTopic) {
-                            { author ->
-                                topicViewModel.setAuthorFilter(author)
-                                userProfileViewModel.closeProfile()
-                            }
-                        } else {
-                            null
-                        },
-                        onLoadPostsPage = { page -> userProfileViewModel.loadUserPostsPage(page) },
-                        onOpenPostTarget = { url ->
-                            when (val target = ForumParser.parseForumLink(url)) {
-                                is ForumLinkTarget.Topic -> {
-                                    userProfileViewModel.closeProfile()
-                                    topicViewModel.openTopic(
-                                        topicId = target.topicId,
-                                        page = target.page,
-                                        pushToBackStack = openDetail != null
-                                    )
-                                }
-                                is ForumLinkTarget.Board -> {
-                                    userProfileViewModel.closeProfile()
-                                    topicViewModel.closeAllTopics()
-                                    feedViewModel.selectBoard(
-                                        boardId = target.boardId,
-                                        switchToForumTab = true,
-                                        page = target.page
-                                    )
-                                }
-                                null -> if (url.isNotBlank()) {
-                                    appStateStore.openInAppWebView(
-                                        title = "查看帖子/影片",
-                                        relativeOrFullUrl = url
-                                    )
-                                }
-                            }
-                        }
+            UserProfileLayer(
+                userProfileState = userProfileState,
+                openDetailTopicId = openDetail?.topicId,
+                userProfileViewModel = userProfileViewModel,
+                onPmUser = { username -> pmViewModel.openPmModal(username) },
+                onFilterTopicAuthor = { author -> topicViewModel.setAuthorFilter(author) },
+                onOpenTopic = { topicId, page, pushToBackStack ->
+                    topicViewModel.openTopic(
+                        topicId = topicId,
+                        page = page,
+                        pushToBackStack = pushToBackStack
                     )
+                },
+                onOpenBoard = { boardId, page ->
+                    topicViewModel.closeAllTopics()
+                    feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
+                },
+                onOpenWebView = { title, url ->
+                    appStateStore.openInAppWebView(title = title, relativeOrFullUrl = url)
                 }
-            }
+            )
         }
 
         // Layer 4: Compose Topic / PM Detail / PM Compose Modal
         if (feedState.showComposeTopic) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = IosColors.Background
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    ComposeTopicScreen(
-                        boards = feedState.boards,
-                        selectedBoardId = feedState.composeBoardId,
-                        title = feedState.composeTitle,
-                        body = feedState.composeBody,
-                        isSubmitting = feedState.isSubmittingCompose,
-                        error = feedState.composeError,
-                        onSelectBoard = { feedViewModel.setComposeBoardId(it) },
-                        onTitleChange = { feedViewModel.updateComposeTitle(it) },
-                        onBodyChange = { feedViewModel.updateComposeBody(it) },
-                        onCancel = { feedViewModel.closeComposeTopic() },
-                        onPublish = {
-                            feedViewModel.submitNewTopicNative { tid, bid, p ->
-                                val bName = feedViewModel.uiState.value.boards.find { it.id == bid }?.name ?: "大众论坛"
-                                topicViewModel.openTopic(tid, bid, p, bName)
-                            }
-                        }
-                    )
+            ComposeTopicLayer(
+                feedState = feedState,
+                feedViewModel = feedViewModel,
+                onTopicPublished = { tid, bid, p, bName ->
+                    topicViewModel.openTopic(tid, bid, p, bName)
                 }
-            }
+            )
         }
 
         if (pmDetail != null) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = IosColors.Background
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    PmDetailScreen(
-                        detail = pmDetail,
-                        isLoading = pmState.isLoadingPmDetail,
-                        onBack = { pmViewModel.closePmDetail() },
-                        onReply = { to, reSubject -> pmViewModel.openPmModal(to, reSubject) },
-                        onDelete = { detail -> pmViewModel.deletePmDetail(detail) }
-                    )
-                }
-            }
+            PmDetailLayer(
+                detail = pmDetail,
+                isLoading = pmState.isLoadingPmDetail,
+                pmViewModel = pmViewModel
+            )
         }
 
         if (pmTarget != null) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = IosColors.Background
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    PmComposeModalScreen(
-                        recipient = pmState.pmModalRecipientDraft,
-                        subject = pmState.pmModalSubjectDraft,
-                        body = pmState.pmModalBodyDraft,
-                        isSending = pmState.isSendingPmModal,
-                        error = pmState.pmModalError,
-                        onRecipientChange = { pmViewModel.updatePmModalRecipientDraft(it) },
-                        onSubjectChange = { pmViewModel.updatePmModalSubjectDraft(it) },
-                        onBodyChange = { pmViewModel.updatePmModalBodyDraft(it) },
-                        onBack = { pmViewModel.closePmModal() },
-                        onSend = { pmViewModel.sendPmFromModal() }
-                    )
-                }
-            }
+            PmComposeModalLayer(
+                pmState = pmState,
+                pmViewModel = pmViewModel
+            )
         }
 
         // Layer 5: WebView Modal on top of everything
@@ -706,85 +372,5 @@ private fun JavLibForumApp(
         )
 
         AppUpdateDialogHost(updateCoordinator = updateCoordinator)
-    }
-}
-
-private data class TabItem(
-    val tab: MainTab,
-    val label: String,
-    val icon: ImageVector
-)
-
-@Composable
-private fun IosBottomTabBar(
-    activeTab: MainTab,
-    unreadPmCount: Int,
-    onSelect: (MainTab) -> Unit
-) {
-    val tabs = listOf(
-        TabItem(MainTab.FORUM, "论坛", Icons.Rounded.Forum),
-        TabItem(MainTab.SAVED, "收藏", Icons.Rounded.BookmarkBorder),
-        TabItem(MainTab.PM, "私信", Icons.Rounded.MailOutline),
-        TabItem(MainTab.ACCOUNT, "我的", Icons.Rounded.PersonOutline)
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(IosColors.Glass)
-            .navigationBarsPadding()
-    ) {
-        IosHairline()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            tabs.forEach { item ->
-                val selected = item.tab == activeTab
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onSelect(item.tab) }
-                        .padding(vertical = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.label,
-                            tint = if (selected) IosColors.Blue else IosColors.Muted,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        if (item.tab == MainTab.PM && unreadPmCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = 8.dp, y = (-3).dp)
-                                    .clip(CircleShape)
-                                    .background(IosColors.Red)
-                                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (unreadPmCount > 99) "99+" else unreadPmCount.toString(),
-                                    color = Color.White,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = item.label,
-                        color = if (selected) IosColors.Blue else IosColors.Muted,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                }
-            }
-        }
     }
 }
