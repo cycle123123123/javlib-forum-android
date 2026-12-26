@@ -1,6 +1,5 @@
 package com.javlib.forum.data.network
 
-import android.content.Context
 import android.util.LruCache
 import android.webkit.CookieManager
 import com.javlib.forum.data.model.BlacklistPage
@@ -23,6 +22,8 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -37,10 +38,9 @@ class CloudflareChallengeException(val targetUrl: String) : IOException("需要�
 class LoginRequiredException(val targetUrl: String) : IOException("请先登录 JAVLibrary 帐号")
 
 class ForumRepository(
-    appContext: Context,
     val sessionStore: SessionStore
 ) {
-    val webEngine = WebViewHttpEngine(appContext, sessionStore)
+    val webEngine = WebViewHttpEngine(sessionStore)
 
     // CookieManager selects cookies for the exact image URL, including redirects.
     private val imageCookieJar = object : CookieJar {
@@ -92,21 +92,25 @@ class ForumRepository(
         }
         .build()
 
-    private suspend fun getHtml(relativeOrAbsoluteUrl: String): Pair<String, String> {
-        val url = sessionStore.buildUrl(relativeOrAbsoluteUrl)
-        val resp = webEngine.fetch(url)
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
-            throw CloudflareChallengeException(url)
-        }
-        if (resp.statusCode !in 200..299) {
-            throw IOException("请求失败 (HTTP ${resp.statusCode})")
-        }
-        return resp.body to resp.finalUrl
+    private suspend fun <T> readPage(
+        path: String,
+        allowEarlyForumRead: Boolean = false,
+        requiresLogin: Boolean = false,
+        detectLoginRedirect: Boolean = false,
+        parse: (Document, WebViewHttpResponse) -> T
+    ): T {
+        val url = sessionStore.buildUrl(path)
+        val loginUrl = if (requiresLogin || detectLoginRedirect) sessionStore.buildUrl("myaccount.php") else null
+        val response = if (allowEarlyForumRead) webEngine.fetchForumListing(url) else webEngine.fetch(url)
+        return response.parsePage(url, loginUrl, parse)
     }
+
+    private suspend fun isChallenge(response: WebViewHttpResponse): Boolean =
+        '<' in response.body && parseOffMain { ForumParser.isCloudflareChallenge(response.body) }
 
     private val searchSessionCache = LruCache<String, Pair<String, String>>(64)
     private val topicTitleCache = LruCache<Int, String>(256)
-    private val pmRepository = PmRepository(sessionStore, webEngine, ::getHtml)
+    private val pmRepository = PmRepository(sessionStore, webEngine)
 
     private suspend inline fun <T> parseOffMain(crossinline block: () -> T): T =
         withContext(Dispatchers.Default) { block() }
@@ -121,9 +125,7 @@ class ForumRepository(
 
     suspend fun fetchTopicTitle(topicId: Int): String? {
         topicTitleCache.get(topicId)?.let { return it }
-        val (html, _) = getHtml("publictopic.php?id=$topicId&page=1")
-        val title = parseOffMain {
-            val doc = org.jsoup.Jsoup.parse(html)
+        val title = readPage("publictopic.php?id=$topicId&page=1") { doc, _ ->
             doc.selectFirst("div.boxtitle a.topictitle")?.text()?.trim()
                 ?: doc.selectFirst("div.boxtitle")?.text()?.trim()
         }?.ifBlank { null }
@@ -134,19 +136,27 @@ class ForumRepository(
     }
 
     suspend fun fetchBoards(): List<ForumBoard> {
-        val (html, _) = getHtml("publicgroups.php")
-        return parseOffMain { ForumParser.parseBoards(html) }
+        val url = sessionStore.buildUrl("publicgroups.php")
+        webEngine.readInitialBoards(url) { snapshot ->
+            parseOffMain {
+                ForumParser.parseBoardsOrNull(snapshot)?.takeIf { boards ->
+                    boards.all { it.id > 0 && it.name.isNotBlank() } &&
+                        boards.distinctBy { it.id }.size == boards.size
+                }
+            }
+        }?.let { return it }
+        return readPage("publicgroups.php", allowEarlyForumRead = true, detectLoginRedirect = true) { doc, _ ->
+            if (doc.selectFirst("table.pubgroup") == null) throw IOException("无法识别论坛版块列表")
+            ForumParser.parseBoards(doc)
+        }
     }
 
     suspend fun fetchBoardTopics(boardId: Int, page: Int = 1, titleQuery: String = ""): TopicListPage {
         val trimmed = titleQuery.trim()
         if (trimmed.isEmpty()) {
-            val (html, _) = getHtml("publicgroup.php?id=$boardId&page=$page")
-            return parseOffMain { ForumParser.parseBoardTopics(html, boardId, page) }.also { res ->
-                res.topics.forEach { t ->
-                    if (t.title.isNotBlank()) topicTitleCache.put(t.id, t.title)
-                }
-            }
+            return readPage("publicgroup.php?id=$boardId&page=$page", allowEarlyForumRead = true, detectLoginRedirect = true) { doc, _ ->
+                parseForumListing(doc, boardId, page)
+            }.also(::cacheTopicTitles)
         }
 
         if (trimmed.toByteArray(Charsets.UTF_8).size < 2) {
@@ -165,7 +175,7 @@ class ForumRepository(
                     "data" to trimmed
                 )
             )
-            if (ForumParser.isCloudflareChallenge(resp.body)) {
+            if (isChallenge(resp)) {
                 throw CloudflareChallengeException(sessionStore.buildUrl("publicgroup.php?id=$boardId"))
             }
             android.util.Log.d("JavLibForum", "ajax_simplesearch resp: ${resp.body.take(200)}")
@@ -204,8 +214,16 @@ class ForumRepository(
         } else {
             "$resultPath?id=$boardId&searchid=$searchId&keyword=$encoded&page=$page"
         }
-        val (html, _) = getHtml(searchUrl)
-        return parseOffMain { ForumParser.parseBoardTopics(html, boardId, page) }
+        return readPage(searchUrl, detectLoginRedirect = true) { doc, _ ->
+            parseForumListing(doc, boardId, page)
+        }
+            .also(::cacheTopicTitles)
+    }
+
+    private fun cacheTopicTitles(page: TopicListPage) {
+        page.topics.forEach { topic ->
+            if (topic.title.isNotBlank()) topicTitleCache.put(topic.id, topic.title)
+        }
     }
 
     suspend fun submitPublicPost(
@@ -236,13 +254,15 @@ class ForumRepository(
             )
         )
         android.util.Log.d("JavLibForum", "ajax_publicpost_submit status=${resp.statusCode} resp=${resp.body.take(300)}")
-        return parseSubmitPublicPostResponse(
-            resp = resp,
-            topicId = topicId,
-            challengeUrl = if (topicId > 0) sessionStore.buildUrl("publictopic.php?id=$topicId")
-            else sessionStore.buildUrl("publicgroup.php?id=$boardId"),
-            loginUrl = sessionStore.buildUrl("myaccount.php")
-        )
+        return parseOffMain {
+            parseSubmitPublicPostResponse(
+                resp = resp,
+                topicId = topicId,
+                challengeUrl = if (topicId > 0) sessionStore.buildUrl("publictopic.php?id=$topicId")
+                else sessionStore.buildUrl("publicgroup.php?id=$boardId"),
+                loginUrl = sessionStore.buildUrl("myaccount.php")
+            )
+        }
     }
 
     /**
@@ -261,7 +281,7 @@ class ForumRepository(
                 "type" to "1"
             )
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
+        if (isChallenge(resp)) {
             throw CloudflareChallengeException(sessionStore.buildUrl("publicgroups.php"))
         }
         android.util.Log.d("JavLibForum", "ajax_publicpost_delete resp: ${resp.body.take(200)}")
@@ -275,15 +295,18 @@ class ForumRepository(
     }
 
     suspend fun fetchTopicDetail(topicId: Int, boardId: Int, page: Int = 1): TopicDetailPage {
-        val (html, _) = getHtml("publictopic.php?id=$topicId&page=$page")
-        val detail = parseOffMain {
+        val origin = sessionStore.baseOrigin
+        val detail = readPage("publictopic.php?id=$topicId&page=$page", detectLoginRedirect = true) { doc, response ->
             ForumParser.parseTopicDetail(
-                html = html,
+                doc = doc,
+                html = response.body,
                 topicId = topicId,
                 fallbackBoardId = boardId,
                 fallbackPage = page,
-                baseOrigin = sessionStore.baseOrigin
-            )
+                baseOrigin = origin
+            ).also {
+                if (it.posts.isEmpty()) throw IOException("无法识别帖子正文")
+            }
         }
         if (detail.title.isNotBlank()) {
             topicTitleCache.put(detail.topicId, detail.title)
@@ -308,17 +331,14 @@ class ForumRepository(
         pmRepository.sendPrivateMessage(recipient, title, content)
 
     suspend fun fetchAccountProfile(): UserProfile {
-        val (html, finalUrl) = getHtml("myaccount.php")
-        return parseOffMain { ForumParser.parseAccountProfile(html, finalUrl) }
+        return readPage("myaccount.php") { doc, response ->
+            ForumParser.parseAccountProfile(doc, response.finalUrl)
+        }
     }
 
     suspend fun fetchFavUsers(): FavUsersPage {
-        val (html, finalUrl) = getHtml("mv_favusers.php")
-        return parseOffMain {
-            if (ForumParser.isLoginPage(html, finalUrl)) {
-                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-            }
-            ForumParser.parseFavUsers(html)
+        return readPage("mv_favusers.php", requiresLogin = true) { doc, _ ->
+            ForumParser.parseFavUsers(doc)
         }
     }
 
@@ -328,7 +348,7 @@ class ForumRepository(
             url = sessionStore.buildUrl("../ajax/ajax_favoriteremove_user.php"),
             postForm = mapOf("u" to user.username.trim(), "type" to "")
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
+        if (isChallenge(resp)) {
             throw CloudflareChallengeException(sessionStore.buildUrl("mv_favusers.php"))
         }
         android.util.Log.d("JavLibForum", "ajax_favoriteremove_user resp: ${resp.body.take(150)}")
@@ -341,12 +361,8 @@ class ForumRepository(
     }
 
     suspend fun fetchSignaturePage(): SignaturePage {
-        val (html, finalUrl) = getHtml("myac_editsign.php")
-        return parseOffMain {
-            if (ForumParser.isLoginPage(html, finalUrl)) {
-                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-            }
-            ForumParser.parseSignaturePage(html)
+        return readPage("myac_editsign.php", requiresLogin = true) { doc, _ ->
+            ForumParser.parseSignaturePage(doc)
         }
     }
 
@@ -358,14 +374,17 @@ class ForumRepository(
             url = sessionStore.buildUrl(page.formAction),
             postForm = form
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
-            throw CloudflareChallengeException(sessionStore.buildUrl("myac_editsign.php"))
-        }
-        if (ForumParser.isLoginPage(resp.body, resp.finalUrl)) {
-            throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-        }
-        if (resp.statusCode !in 200..299) {
-            throw IOException("保存签名失败 (HTTP ${resp.statusCode})")
+        parseOffMain {
+            val doc = Jsoup.parse(resp.body)
+            if (ForumParser.isCloudflareChallenge(doc)) {
+                throw CloudflareChallengeException(sessionStore.buildUrl("myac_editsign.php"))
+            }
+            if (ForumParser.isLoginPage(doc, resp.finalUrl)) {
+                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
+            }
+            if (resp.statusCode !in 200..299) {
+                throw IOException("保存签名失败 (HTTP ${resp.statusCode})")
+            }
         }
         return fetchSignaturePage()
     }
@@ -401,7 +420,7 @@ class ForumRepository(
             url = sessionStore.buildUrl("../ajax/ajax_blacklist_user.php"),
             postForm = mapOf("u" to target, "type" to "1")
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
+        if (isChallenge(resp)) {
             throw CloudflareChallengeException(sessionStore.buildUrl("myac_blacklist.php"))
         }
         android.util.Log.d("JavLibForum", "ajax_blacklist_user(add) resp: ${resp.body.take(200)}")
@@ -431,7 +450,7 @@ class ForumRepository(
             url = sessionStore.buildUrl("../ajax/ajax_blacklist_user.php"),
             postForm = mapOf("u" to target, "type" to "0")
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
+        if (isChallenge(resp)) {
             throw CloudflareChallengeException(sessionStore.buildUrl("myac_blacklist.php"))
         }
         android.util.Log.d("JavLibForum", "ajax_blacklist_user(remove) resp: ${resp.body.take(200)}")
@@ -455,12 +474,8 @@ class ForumRepository(
     }
 
     suspend fun fetchCommentedList(page: Int = 1): CommentedListPage {
-        val (html, finalUrl) = getHtml("mv_commented.php?page=$page")
-        return parseOffMain {
-            if (ForumParser.isLoginPage(html, finalUrl)) {
-                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-            }
-            ForumParser.parseCommentedList(html, page)
+        return readPage("mv_commented.php?page=$page", requiresLogin = true) { doc, _ ->
+            ForumParser.parseCommentedList(doc, page)
         }
     }
 
@@ -470,7 +485,7 @@ class ForumRepository(
             url = sessionStore.buildUrl("../ajax/ajax_favoriteadd_user.php"),
             postForm = mapOf("u" to username.trim(), "type" to "8")
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
+        if (isChallenge(resp)) {
             throw CloudflareChallengeException(sessionStore.buildUrl("publicgroups.php"))
         }
         android.util.Log.d("JavLibForum", "ajax_favoriteadd_user($username) resp: ${resp.body.take(150)}")
@@ -500,7 +515,7 @@ class ForumRepository(
             url = sessionStore.buildUrl("../ajax/ajax_favoriteremove_user.php"),
             postForm = mapOf("u" to target, "type" to "")
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
+        if (isChallenge(resp)) {
             throw CloudflareChallengeException(sessionStore.buildUrl("user.php?u=${URLEncoder.encode(target, "UTF-8")}"))
         }
         val json = runCatching { JSONObject(resp.body) }.getOrNull()
@@ -514,16 +529,36 @@ class ForumRepository(
     suspend fun fetchUserProfile(username: String): UserPublicProfile {
         val trimmed = username.trim()
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        val (html, _) = getHtml("user.php?u=$encoded")
-        return parseOffMain { ForumParser.parseUserProfile(html, trimmed) }
+        return readPage("user.php?u=$encoded") { doc, _ ->
+            ForumParser.parseUserProfile(doc, trimmed)
+        }
     }
 
     suspend fun fetchUserPosts(username: String, page: Int = 1): UserPostsPage {
         val trimmed = username.trim()
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
-        val (html, _) = getHtml("userposts.php?u=$encoded&page=${page.coerceAtLeast(1)}")
-        return parseOffMain { ForumParser.parseUserPosts(html, trimmed, page) }
+        return readPage("userposts.php?u=$encoded&page=${page.coerceAtLeast(1)}") { doc, _ ->
+            ForumParser.parseUserPosts(doc, trimmed, page)
+        }
     }
+}
+
+internal fun parseForumListing(doc: Document, boardId: Int, page: Int): TopicListPage {
+    if (doc.selectFirst("table.pubgroup") == null) throw IOException("无法识别主题列表")
+    return ForumParser.parseBoardTopics(doc, boardId, page)
+}
+
+// Keep validation and extraction on the same worker. Topic scripts still need the raw response.
+internal suspend fun <T> WebViewHttpResponse.parsePage(
+    requestUrl: String,
+    loginUrl: String? = null,
+    parse: (Document, WebViewHttpResponse) -> T
+): T = withContext(Dispatchers.Default) {
+    val doc = Jsoup.parse(body)
+    if (ForumParser.isCloudflareChallenge(doc)) throw CloudflareChallengeException(requestUrl)
+    if (statusCode !in 200..299) throw IOException("请求失败 (HTTP $statusCode)")
+    if (loginUrl != null && ForumParser.isLoginPage(doc, finalUrl)) throw LoginRequiredException(loginUrl)
+    parse(doc, this@parsePage)
 }
 
 internal fun parseSubmitPublicPostResponse(
@@ -532,12 +567,13 @@ internal fun parseSubmitPublicPostResponse(
     challengeUrl: String,
     loginUrl: String
 ): SubmitPostResult {
-    if (ForumParser.isCloudflareChallenge(resp.body)) {
+    val doc = if ('<' in resp.body) Jsoup.parse(resp.body) else null
+    if (doc != null && ForumParser.isCloudflareChallenge(doc)) {
         throw CloudflareChallengeException(challengeUrl)
     }
     val json = runCatching { JSONObject(resp.body) }.getOrNull()
     if (json == null) {
-        if (ForumParser.isLoginPage(resp.body, resp.finalUrl)) {
+        if (ForumParser.isLoginPage(doc ?: Jsoup.parse(resp.body), resp.finalUrl)) {
             throw LoginRequiredException(loginUrl)
         }
         throw IOException("发布失败 (HTTP ${resp.statusCode})：${resp.body.take(80).ifBlank { "请确认已登录" }}")

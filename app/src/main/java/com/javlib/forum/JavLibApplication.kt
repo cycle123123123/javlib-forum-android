@@ -46,7 +46,7 @@ class JavLibApplication : Application() {
             WebView.setWebContentsDebuggingEnabled(true)
         }
         sessionStore = SessionStore(this)
-        repository = ForumRepository(this, sessionStore)
+        repository = ForumRepository(sessionStore)
         appStateStore = AppStateStore(sessionStore, repository)
         appUpdateCoordinator = AppUpdateCoordinator(
             preferences = object : AppUpdatePreferences {

@@ -18,8 +18,9 @@ class PmParseException(message: String) : IOException(message)
 
 internal object PmParser {
 
-    fun parseListResult(html: String): PmListParseResult {
-        val doc = Jsoup.parse(html)
+    fun parseListResult(html: String): PmListParseResult = parseListResult(Jsoup.parse(html))
+
+    private fun parseListResult(doc: Document): PmListParseResult {
         val candidates = pmListTableCandidates(doc)
         if (candidates.isEmpty()) {
             return PmListParseResult.Unrecognized("未找到私信列表表格")
@@ -147,16 +148,21 @@ internal object PmParser {
         return PmListParseResult.Valid(list)
     }
 
-    fun parseList(html: String): List<PrivateMessage> {
-        return when (val result = parseListResult(html)) {
+    fun parseList(html: String): List<PrivateMessage> = parseList(Jsoup.parse(html))
+
+    fun parseList(doc: Document): List<PrivateMessage> {
+        return when (val result = parseListResult(doc)) {
             is PmListParseResult.Valid -> result.messages
             is PmListParseResult.Unrecognized -> throw PmParseException(result.reason)
         }
     }
 
     fun hasTarget(html: String, pmId: String, targetUrl: String): Boolean {
+        return hasTarget(Jsoup.parse(html), pmId, targetUrl)
+    }
+
+    fun hasTarget(doc: Document, pmId: String, targetUrl: String): Boolean {
         if (pmId.isBlank()) return false
-        val doc = Jsoup.parse(html)
         val table = pmListTableCandidates(doc).singleOrNull() ?: return false
         if (table.select("input[type=checkbox]").any { it.attr("value").trim() == pmId }) return true
         if (targetUrl.isBlank()) return false
@@ -171,8 +177,9 @@ internal object PmParser {
         html: String,
         fallback: PrivateMessage,
         isOutbox: Boolean
-    ): PrivateMessageDetail {
-        val doc = Jsoup.parse(html)
+    ): PrivateMessageDetail = parseDetail(Jsoup.parse(html), fallback, isOutbox)
+
+    fun parseDetail(doc: Document, fallback: PrivateMessage, isOutbox: Boolean): PrivateMessageDetail {
         val rightCol = doc.selectFirst("#rightcolumn") ?: doc.body()
         val subject = rightCol.selectFirst("div.boxtitle")?.text()?.trim()
             ?.removePrefix("私人讯息 :: ")
@@ -212,12 +219,14 @@ internal object PmParser {
         )
     }
 
-    fun parseDeleteForm(html: String, pmId: String): Pair<String, Map<String, String>> {
+    fun parseDeleteForm(html: String, pmId: String): Pair<String, Map<String, String>> =
+        parseDeleteForm(Jsoup.parse(html), pmId)
+
+    fun parseDeleteForm(doc: Document, pmId: String): Pair<String, Map<String, String>> {
         val targetId = pmId.trim()
         if (targetId.isEmpty()) {
             throw PmParseException("无法删除：私信标识为空")
         }
-        val doc = Jsoup.parse(html)
         val searchRoot = doc.selectFirst("#rightcolumn") ?: doc
         val candidateForms = searchRoot.select("form").filter { form ->
             form.attr("method").equals("post", ignoreCase = true) &&

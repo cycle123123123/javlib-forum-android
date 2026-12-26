@@ -167,7 +167,8 @@ data class UserPostItem(
     val targetUrl: String,
     val excerpt: String,
     val timestamp: String,
-    val flagCode: String = ""
+    val flagCode: String = "",
+    val missingTitleTopicId: Int? = null
 )
 
 data class UserPostsPage(

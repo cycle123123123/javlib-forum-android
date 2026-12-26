@@ -12,6 +12,34 @@ import org.junit.Test
 class ForumParserTest {
 
     @Test
+    fun `user posts reuse a later real title without fetching or marking unrelated links`() {
+        val html = """
+            <table class="post"><tr><td><a href="publictopic.php?id=7">原始主題</a></td></tr></table>
+            <table class="post"><tr><td><a href="publictopic.php?id=7&amp;page=2">Existing title</a></td></tr></table>
+            <table class="post"><tr><td><a href="publictopic.php?id=8">原始主题</a></td></tr></table>
+            <table class="post"><tr><td></td><td><a href="video.php?id=9">Video</a></td></tr></table>
+        """.trimIndent()
+        val items = ForumParser.parseUserPosts(html, "Alice", 1).items
+        assertEquals(listOf("Existing title", "Existing title", "主题 #8", "Video"), items.map { it.targetTitle })
+        assertEquals(listOf(null, null, 8, null), items.map { it.missingTitleTopicId })
+    }
+
+    @Test
+    fun `board snapshot parser requires parsed board rows without returning defaults`() {
+        val html = """
+            <table class="pubgroup">
+              <tr><th>Board</th><th>Topics</th><th>Posts</th><th>Last</th></tr>
+              <tr><td class="left"><a href="publicgroup.php?id=7">General</a><div class="desc">Forum</div></td>
+                <td>20</td><td>50</td><td>Today</td></tr>
+            </table>
+        """.trimIndent()
+        val boards = ForumParser.parseBoardsOrNull(html)
+        assertEquals(ForumParser.parseBoards(html), boards)
+        assertEquals(7, boards?.single()?.id)
+        assertNull(ForumParser.parseBoardsOrNull("<table class='pubgroup'><tr><th>Board</th></tr></table>"))
+    }
+
+    @Test
     fun `isCloudflareChallenge recognizes challenge titles and markup`() {
         assertTrue(ForumParser.isCloudflareChallenge("<title>Just a moment...</title>"))
         assertTrue(ForumParser.isCloudflareChallenge("<title>正在进行安全验证</title>"))
@@ -602,6 +630,7 @@ class ForumParserTest {
         val item1 = page.items[0]
         assertEquals("34593165", item1.id)
         assertEquals("主题 #184571", item1.targetTitle)
+        assertEquals(184571, item1.missingTitleTopicId)
         assertEquals("/cn/publictopic.php?id=184571", item1.targetUrl)
         assertEquals("真实BBCode正文\n[图片]", item1.excerpt)
         assertEquals("2026-12-10 15:15:58", item1.timestamp)

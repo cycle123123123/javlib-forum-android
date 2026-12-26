@@ -1,27 +1,36 @@
 package com.javlib.forum.data.network
 
 import android.annotation.SuppressLint
-import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.javlib.forum.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class WebViewHttpResponse(
     val statusCode: Int,
@@ -35,31 +44,28 @@ data class WebViewHttpResponse(
  * Guarantees identical TLS/JA4 fingerprint and HttpOnly CookieJar with the visible Login/CF WebView.
  */
 class WebViewHttpEngine(
-    private val appContext: Context,
     private val sessionStore: SessionStore
 ) {
-    private val initMutex = Mutex()
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<WebViewHttpResponse>>()
+    private class PendingRequest(
+        val isRead: Boolean,
+        val response: CompletableDeferred<WebViewHttpResponse>
+    )
 
-    @Volatile
-    private var webView: WebView? = null
+    private val pending = ConcurrentHashMap<String, PendingRequest>()
 
-    @Volatile
-    private var loadedOrigin: String? = null
+    private val session = AtomicLong()
 
-    @Volatile
-    private var expectedOrigin: String? = null
+    private val attachedView = MutableStateFlow<WebView?>(null)
+    private val webView: WebView? get() = attachedView.value
 
-    @Volatile
-    private var originReadyDeferred: CompletableDeferred<Unit>? = null
+    private val originLoad = AtomicReference<WebViewOriginLoad?>()
+    private val initialBoardsAvailable = AtomicBoolean(true)
 
     @SuppressLint("SetJavaScriptEnabled")
     fun configureWebView(wv: WebView): WebView {
         val prev = webView
         if (prev !== wv) {
-            loadedOrigin = null
-            originReadyDeferred?.completeExceptionally(IOException("WebView 已重建"))
-            originReadyDeferred = null
+            originLoad.getAndSet(null)?.fail(WebViewRecreatedException())
         }
         if (prev != null && prev !== wv) {
             failAllPending("WebView 已重建")
@@ -84,16 +90,29 @@ class WebViewHttpEngine(
 
         wv.addJavascriptInterface(FetchBridge(), "AndroidFetchBridge")
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                val load = originLoad.get() ?: return
+                if (view !== webView) return
+                if (url != load.bootstrapUrl) load.canReuseBoardsPage = false
+                if (load.isSameOrigin(url)) load.started = true
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                super.onPageCommitVisible(view, url)
+                val load = originLoad.get() ?: return
+                if (view === webView && load.bootstrapUrl == url) {
+                    probeForumReadiness(view, load)
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (view !== webView) return
-                val targetOrigin = expectedOrigin
-                if (BuildConfig.DEBUG) {
-                    Log.d(TAG, "Hidden WebView onPageFinished: $url (expect=$targetOrigin)")
-                }
-                if (url != null && targetOrigin != null && url.startsWith(targetOrigin, ignoreCase = true)) {
-                    loadedOrigin = targetOrigin
-                    originReadyDeferred?.complete(Unit)
+                val load = originLoad.get() ?: return
+                if (view != null && view === webView && load.started &&
+                    url == view.url && load.isSameOrigin(url)
+                ) {
+                    load.finish()
                 }
             }
 
@@ -103,32 +122,70 @@ class WebViewHttpEngine(
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                if (view !== webView) return
-                if (request?.isForMainFrame == true) {
-                    originReadyDeferred?.completeExceptionally(
-                        IOException("页面加载失败: ${error?.description ?: "网络异常"}")
-                    )
+                val load = originLoad.get() ?: return
+                if (view === webView && request?.isForMainFrame == true &&
+                    (request.url.toString() == view?.url || request.url.toString() == load.bootstrapUrl)
+                ) {
+                    invalidate(load, OriginUnavailableException("页面加载失败: ${error?.description ?: "网络异常"}"))
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (view === webView && request.isForMainFrame) {
+                    originLoad.get()?.canReuseBoardsPage = false
                 }
             }
         }
-        webView = wv
+        attachedView.value = wv
         return wv
+    }
+
+    private fun probeForumReadiness(view: WebView, load: WebViewOriginLoad, remainingChecks: Int = 31) {
+        if (remainingChecks <= 0 || load.forumReadReady.isCompleted ||
+            view !== webView || originLoad.get() !== load || view.url != load.bootstrapUrl
+        ) return
+
+        val expectedUrl = JSONObject.quote(load.bootstrapUrl)
+        view.evaluateJavascript(
+            """
+            (function() {
+                return location.href === $expectedUrl && document.readyState !== 'loading' &&
+                    !!document.querySelector('table.pubgroup') &&
+                    !document.querySelector('#challenge-form, #challenge-running, #cf-browser-verification, .cf-browser-verification, input[name=userid], input[type=password]');
+            })();
+            """.trimIndent()
+        ) { result ->
+            if (view !== webView || originLoad.get() !== load || view.url != load.bootstrapUrl) {
+                return@evaluateJavascript
+            }
+            if (result == "true") {
+                load.forumReadReady.complete(Unit)
+            } else if (!load.forumReadReady.isCompleted) {
+                view.postDelayed({ probeForumReadiness(view, load, remainingChecks - 1) }, 75L)
+            }
+        }
     }
 
     private fun failAllPending(reason: String) {
         val keys = pending.keys.toList()
         for (key in keys) {
-            pending.remove(key)?.completeExceptionally(IOException(reason))
+            val request = pending.remove(key) ?: continue
+            val error = if (request.isRead) TransientReadException(reason) else IOException(reason)
+            request.response.completeExceptionally(error)
         }
     }
 
     fun detachAndDestroy(target: WebView? = null) {
         val current = webView
         if (target != null && current !== target) return
-        webView = null
-        loadedOrigin = null
-        originReadyDeferred?.completeExceptionally(IOException("WebView 已重置"))
-        originReadyDeferred = null
+        attachedView.value = null
+        // Activity recreation replaces the view, but does not change the user session.
+        originLoad.getAndSet(null)?.fail(WebViewRecreatedException())
         failAllPending("WebView 已重置")
         if (current != null) {
             runCatching {
@@ -140,45 +197,139 @@ class WebViewHttpEngine(
         }
     }
 
-    private suspend fun ensureReady(originUrl: String, bootstrapUrl: String) = initMutex.withLock {
-        if (webView != null && loadedOrigin == originUrl) return@withLock
-
-        val ready = CompletableDeferred<Unit>()
-        withContext(Dispatchers.Main) {
-            val wv = webView ?: configureWebView(WebView(appContext))
-            expectedOrigin = originUrl
-            originReadyDeferred = ready
-            wv.settings.userAgentString = sessionStore.userAgent
-            Log.d(TAG, "Bootstrapping hidden WebView origin: $bootstrapUrl")
-            wv.loadUrl(bootstrapUrl)
+    private suspend fun ensureReady(forumReadUrl: String? = null): WebViewOriginLoad =
+        try {
+            awaitOriginReady(forumReadUrl)
+        } catch (_: WebViewRecreatedException) {
+            // An Activity can be recreated while the origin is still loading.
+            awaitOriginReady(forumReadUrl)
         }
 
+    private suspend fun awaitOriginReady(forumReadUrl: String?): WebViewOriginLoad {
+        val generation = session.get()
+        val load = withContext(Dispatchers.Main) {
+            // Compose may still be creating the Activity-owned WebView when the ViewModel starts.
+            val wv = attachedView.awaitAttachment()
+            if (wv !== webView) throw WebViewRecreatedException()
+            if (session.get() != generation) throw IOException("WebView 会话已切换")
+            val origin = sessionStore.baseOrigin
+            val bootstrapUrl = sessionStore.buildUrl("publicgroups.php")
+            val current = originLoad.get()
+            if (current != null && current.bootstrapUrl == bootstrapUrl) {
+                current
+            } else {
+                val next = WebViewOriginLoad(origin, bootstrapUrl)
+                originLoad.getAndSet(next)?.fail(IOException("WebView 会话已切换"))
+                try {
+                    wv.settings.userAgentString = sessionStore.userAgent
+                    Log.d(TAG, "Bootstrapping hidden WebView origin: $bootstrapUrl")
+                    wv.loadUrl(bootstrapUrl)
+                } catch (e: Exception) {
+                    invalidate(next, e)
+                    throw e
+                }
+                next
+            }
+        }
         withTimeoutOrNull(15_000L) {
-            ready.await()
-        } ?: throw IOException("页面初始化超时，请检查网络连接")
+            load.awaitReady(forumReadUrl)
+        } ?: run {
+            val error = OriginUnavailableException("页面初始化超时，请检查网络连接")
+            invalidate(load, error)
+            throw error
+        }
+        return load
     }
 
     fun resetOrigin() {
-        loadedOrigin = null
+        session.incrementAndGet()
+        initialBoardsAvailable.set(false)
+        originLoad.getAndSet(null)?.fail(IOException("WebView 会话已重置"))
+        for (request in pending.values) {
+            if (request.isRead) request.response.completeExceptionally(IOException("WebView 会话已切换"))
+        }
     }
 
+    private fun invalidate(load: WebViewOriginLoad, error: Exception) {
+        if (originLoad.compareAndSet(load, null)) load.fail(error)
+    }
+
+    private fun requireCurrentWebView(load: WebViewOriginLoad): WebView {
+        val wv = webView
+        if (wv == null || originLoad.get() !== load || !load.isSameOrigin(wv.url)) {
+            throw IOException("WebView 会话已切换")
+        }
+        if (!load.finished.isCompleted && wv.url != load.bootstrapUrl) {
+            throw IOException("WebView 正在切换页面")
+        }
+        return wv
+    }
+
+    internal suspend fun <T> readInitialBoards(url: String, parse: suspend (String) -> T?): T? {
+        if (!initialBoardsAvailable.compareAndSet(true, false)) return null
+        return try {
+            readInitialBoardsPage(url, parse)
+        } catch (e: OriginUnavailableException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun <T> readInitialBoardsPage(url: String, parse: suspend (String) -> T?): T? {
+        val load = ensureReady(url)
+        if (load.bootstrapUrl != url) return null
+
+        val result = CompletableDeferred<String?>()
+        val expectedUrl = JSONObject.quote(url)
+        withContext(Dispatchers.Main) {
+            val currentView = webView
+            if (currentView == null || !isCurrentBoardsPage(currentView, load)) {
+                result.complete(null)
+                return@withContext
+            }
+            currentView.evaluateJavascript(
+                """
+                (function() {
+                    if (location.href !== $expectedUrl || document.readyState === 'loading' ||
+                        document.querySelector('#challenge-form, #challenge-running, #cf-browser-verification, .cf-browser-verification, input[name=userid], input[type=password]')) return null;
+                    const tables = document.querySelectorAll('table.pubgroup');
+                    if (tables.length !== 1 || !tables[0].querySelector('td.left a[href*="publicgroup.php"]')) return null;
+                    const html = tables[0].outerHTML;
+                    return html.length <= 262144 ? html : null;
+                })();
+                """.trimIndent()
+            ) { raw ->
+                val html = if (isCurrentBoardsPage(currentView, load)) {
+                    runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
+                } else null
+                result.complete(html)
+            }
+        }
+        val html = withTimeoutOrNull(500L) { result.await() } ?: return null
+        val boards = parse(html) ?: return null
+        return withContext(Dispatchers.Main) {
+            boards.takeIf { webView?.let { isCurrentBoardsPage(it, load) } == true }
+        }
+    }
+
+    private fun isCurrentBoardsPage(view: WebView, load: WebViewOriginLoad): Boolean =
+        view === webView && originLoad.get() === load && load.canReuseBoardsPage &&
+            view.url == load.bootstrapUrl && sessionStore.buildUrl("publicgroups.php") == load.bootstrapUrl
+
     suspend fun getLocalStorage(key: String): String? {
-        val origin = sessionStore.baseOrigin
-        ensureReady(origin, sessionStore.buildUrl("publicgroups.php"))
+        val load = ensureReady()
         val deferred = CompletableDeferred<String?>()
         val jsKey = JSONObject.quote(key)
         withContext(Dispatchers.Main) {
-            val wv = webView
-            if (wv == null) {
-                deferred.complete(null)
-            } else {
-                wv.evaluateJavascript("(function(){try{return localStorage.getItem($jsKey);}catch(e){return null;}})();") { raw ->
-                    val parsed = runCatching {
-                        if (raw == null || raw == "null") null
-                        else JSONObject("{\"v\":$raw}").optString("v", "")
-                    }.getOrNull()
-                    deferred.complete(parsed)
-                }
+            requireCurrentWebView(load).evaluateJavascript("(function(){try{return localStorage.getItem($jsKey);}catch(e){return null;}})();") { raw ->
+                val parsed = runCatching {
+                    if (raw == null || raw == "null") null
+                    else JSONObject("{\"v\":$raw}").optString("v", "")
+                }.getOrNull()
+                deferred.complete(parsed)
             }
         }
         val box = withTimeoutOrNull(5_000L) { ValueBox(deferred.await()) }
@@ -187,12 +338,11 @@ class WebViewHttpEngine(
     }
 
     suspend fun setLocalStorage(key: String, value: String) {
-        val origin = sessionStore.baseOrigin
-        ensureReady(origin, sessionStore.buildUrl("publicgroups.php"))
+        val load = ensureReady()
         val jsKey = JSONObject.quote(key)
         val jsVal = JSONObject.quote(value)
         withContext(Dispatchers.Main) {
-            webView?.evaluateJavascript(
+            requireCurrentWebView(load).evaluateJavascript(
                 "(function(){try{localStorage.setItem($jsKey,$jsVal);}catch(e){}})();",
                 null
             )
@@ -202,26 +352,32 @@ class WebViewHttpEngine(
     suspend fun fetch(
         url: String,
         postForm: Map<String, String>? = null
+    ): WebViewHttpResponse = fetchWithRetry(url, postForm, allowEarlyForumRead = false)
+
+    internal suspend fun fetchForumListing(url: String): WebViewHttpResponse =
+        fetchWithRetry(url, postForm = null, allowEarlyForumRead = true)
+
+    private suspend fun fetchWithRetry(
+        url: String,
+        postForm: Map<String, String>?,
+        allowEarlyForumRead: Boolean
     ): WebViewHttpResponse {
-        try {
-            return fetchOnce(url, postForm)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Fetch failed for $url: ${e.message}")
-            resetOrigin()
-            // A missing response can follow a successful server-side write.
-            if (postForm != null) throw e
+        if (postForm != null) return fetchOnce(url, postForm)
+        val generation = session.get()
+        return readWithRetry(allowEarlyForumRead) { early ->
+            if (generation != session.get()) throw IOException("WebView 会话已切换")
+            val result = fetchOnce(url, allowEarlyForumRead = early)
+            if (generation != session.get()) throw IOException("WebView 会话已切换")
+            result
         }
-        return fetchOnce(url)
     }
 
     private suspend fun fetchOnce(
         url: String,
-        postForm: Map<String, String>? = null
+        postForm: Map<String, String>? = null,
+        allowEarlyForumRead: Boolean = false
     ): WebViewHttpResponse {
-        val origin = sessionStore.baseOrigin
-        ensureReady(origin, sessionStore.buildUrl("publicgroups.php"))
+        val load = ensureReady(url.takeIf { allowEarlyForumRead })
 
         val reqId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<WebViewHttpResponse>()
@@ -238,31 +394,48 @@ class WebViewHttpEngine(
             ""
         }
 
+        val readSetup = if (postForm == null) """
+            if (typeof AbortController !== 'undefined') {
+              const reads = window.__javlibReads || (window.__javlibReads = Object.create(null));
+              controller = reads[$jsReqId] = new AbortController();
+            }
+        """.trimIndent() else ""
         val script = """
             (function() {
+              let controller;
+              function cleanup() {
+                if (controller) delete window.__javlibReads[$jsReqId];
+              }
               try {
+                $readSetup
                 fetch($jsUrl, {
                   method: $jsMethod,
+                  signal: controller ? controller.signal : undefined,
                   credentials: 'include',
                   redirect: 'follow',
                   $jsBodyPart
                 }).then(function(resp) {
                   return resp.text().then(function(txt) {
+                    cleanup();
                     AndroidFetchBridge.onResult($jsReqId, resp.status, resp.url || $jsUrl, txt);
                   });
                 }).catch(function(err) {
+                  cleanup();
                   AndroidFetchBridge.onError($jsReqId, String(err));
                 });
               } catch (e) {
+                cleanup();
                 AndroidFetchBridge.onError($jsReqId, String(e));
               }
             })();
         """.trimIndent()
 
-        pending[reqId] = deferred
+        var requestView: WebView? = null
+        pending[reqId] = PendingRequest(postForm == null, deferred)
         return try {
             withContext(Dispatchers.Main) {
-                val wv = webView ?: throw IOException("WebView 未初始化")
+                val wv = requireCurrentWebView(load)
+                requestView = wv
                 wv.evaluateJavascript(script, null)
             }
             val res = try {
@@ -287,14 +460,27 @@ class WebViewHttpEngine(
             }
             res
         } finally {
-            pending.remove(reqId)
+            // Bridge callbacks remove completed requests. Only unfinished GETs need aborting.
+            if (pending.remove(reqId)?.isRead == true) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    val view = requestView
+                    if (view != null && view === webView) {
+                        runCatching {
+                            view.evaluateJavascript(
+                                "(function(){var r=window.__javlibReads; if(r && r[$jsReqId]) r[$jsReqId].abort();})();",
+                                null
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
     private inner class FetchBridge {
         @JavascriptInterface
         fun onResult(requestId: String, statusCode: Int, finalUrl: String, body: String) {
-            pending.remove(requestId)?.complete(
+            pending.remove(requestId)?.response?.complete(
                 WebViewHttpResponse(
                     statusCode = statusCode,
                     finalUrl = finalUrl,
@@ -306,13 +492,65 @@ class WebViewHttpEngine(
         @JavascriptInterface
         fun onError(requestId: String, error: String) {
             Log.w(TAG, "Fetch error: $error")
-            pending.remove(requestId)?.completeExceptionally(IOException("网络请求异常: $error"))
+            pending.remove(requestId)?.response?.completeExceptionally(TransientReadException("网络请求异常: $error"))
         }
     }
 
     private class ValueBox<T>(val value: T)
 
+    private class WebViewRecreatedException : IOException("WebView 已重建")
+
     companion object {
         private const val TAG = "JavLibForum"
+    }
+}
+
+internal suspend fun <T : Any> StateFlow<T?>.awaitAttachment(timeoutMs: Long = 5_000L): T =
+    value ?: withTimeoutOrNull(timeoutMs) { filterNotNull().first() }
+        ?: throw OriginUnavailableException("页面尚未就绪，请返回应用后重试")
+
+internal open class ReadUnavailableException(message: String) : IOException(message)
+internal class OriginUnavailableException(message: String) : ReadUnavailableException(message)
+internal class TransientReadException(message: String) : ReadUnavailableException(message)
+
+// The initial page wait and both attempts share one deadline. Writes never enter this path.
+internal suspend fun <T : Any> readWithRetry(
+    allowEarly: Boolean,
+    budgetMs: Long = 20_000L,
+    attempt: suspend (Boolean) -> T
+): T = withTimeoutOrNull(budgetMs) {
+    try {
+        attempt(allowEarly)
+    } catch (_: TransientReadException) {
+        attempt(false)
+    }
+} ?: throw ReadUnavailableException("网络请求超时，请检查代理或节点连接")
+
+internal class WebViewOriginLoad(origin: String, val bootstrapUrl: String) {
+    private val expectedOrigin = origin.toHttpUrlOrNull()
+    // Only accessed by WebView main-thread callbacks.
+    var started = false
+    var canReuseBoardsPage = true
+    val forumReadReady = CompletableDeferred<Unit>()
+    val finished = CompletableDeferred<Unit>()
+
+    fun isSameOrigin(url: String?): Boolean {
+        val candidate = url?.toHttpUrlOrNull() ?: return false
+        return expectedOrigin != null && candidate.scheme == expectedOrigin.scheme &&
+            candidate.host == expectedOrigin.host && candidate.port == expectedOrigin.port
+    }
+
+    suspend fun awaitReady(forumReadUrl: String?) {
+        if (isSameOrigin(forumReadUrl)) forumReadReady.await() else finished.await()
+    }
+
+    fun finish() {
+        finished.complete(Unit)
+        forumReadReady.complete(Unit)
+    }
+
+    fun fail(error: Exception) {
+        finished.completeExceptionally(error)
+        forumReadReady.completeExceptionally(error)
     }
 }

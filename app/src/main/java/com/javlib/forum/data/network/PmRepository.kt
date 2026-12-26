@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import java.io.IOException
 import java.net.URI
 
@@ -15,7 +16,6 @@ class PmDeleteUnconfirmedException(message: String, cause: Throwable? = null) : 
 internal class PmRepository(
     private val sessionStore: SessionStore,
     private val webEngine: WebViewHttpEngine,
-    private val getHtml: suspend (String) -> Pair<String, String>,
     private val parseDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     suspend fun fetchPrivateMessages(outbox: Boolean = false): List<PrivateMessage> {
@@ -34,12 +34,10 @@ internal class PmRepository(
 
     suspend fun fetchPmDetail(pm: PrivateMessage, isOutbox: Boolean): PrivateMessageDetail {
         val target = pm.url.ifBlank { "pm_read.php?id=${pm.id}" }
-        val (html, finalUrl) = getHtml(target)
-        return withContext(parseDispatcher) {
-            if (ForumParser.isLoginPage(html, finalUrl)) {
-                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-            }
-            PmParser.parseDetail(html, pm, isOutbox)
+        val url = sessionStore.buildUrl(target)
+        val loginUrl = sessionStore.buildUrl("myaccount.php")
+        return webEngine.fetch(url).parsePage(url, loginUrl) { doc, _ ->
+            PmParser.parseDetail(doc, pm, isOutbox)
         }
     }
 
@@ -69,22 +67,24 @@ internal class PmRepository(
                 "m_text" to content.trim()
             )
         )
-        if (ForumParser.isCloudflareChallenge(resp.body)) {
-            throw CloudflareChallengeException(sessionStore.buildUrl("pm_send.php"))
+        return withContext(parseDispatcher) {
+            val doc = Jsoup.parse(resp.body)
+            if (ForumParser.isCloudflareChallenge(doc)) {
+                throw CloudflareChallengeException(sessionStore.buildUrl("pm_send.php"))
+            }
+            if (ForumParser.isLoginPage(doc, resp.finalUrl)) {
+                throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
+            }
+            if (resp.statusCode !in 200..299) {
+                throw IOException("发送失败 (HTTP ${resp.statusCode})")
+            }
+            // If pm_send.php still renders the compose form #fm_pm, extract any error message
+            if (doc.selectFirst("#fm_pm") != null) {
+                val errText = doc.selectFirst(".error, .warning, font[color=red], font[color=#ff0000]")?.text()?.trim()
+                throw IOException(errText?.ifBlank { null } ?: "发送失败：请检查收件人 ID 是否正确或对方收件夹是否已满")
+            }
+            true
         }
-        if (ForumParser.isLoginPage(resp.body, resp.finalUrl)) {
-            throw LoginRequiredException(sessionStore.buildUrl("myaccount.php"))
-        }
-        if (resp.statusCode !in 200..299) {
-            throw IOException("发送失败 (HTTP ${resp.statusCode})")
-        }
-        // If pm_send.php still renders the compose form #fm_pm, extract any error message
-        val doc = Jsoup.parse(resp.body)
-        if (doc.selectFirst("#fm_pm") != null) {
-            val errText = doc.selectFirst(".error, .warning, font[color=red], font[color=#ff0000]")?.text()?.trim()
-            throw IOException(errText?.ifBlank { null } ?: "发送失败：请检查收件人 ID 是否正确或对方收件夹是否已满")
-        }
-        return true
     }
 }
 
@@ -92,15 +92,16 @@ internal fun parsePrivateMessagesResponse(
     resp: WebViewHttpResponse,
     outbox: Boolean,
     listUrl: String,
-    loginUrl: String
+    loginUrl: String,
+    doc: Document = Jsoup.parse(resp.body)
 ): List<PrivateMessage> {
-    if (ForumParser.isCloudflareChallenge(resp.body)) {
+    if (ForumParser.isCloudflareChallenge(doc)) {
         throw CloudflareChallengeException(listUrl)
     }
     if (resp.statusCode !in 200..299) {
         throw IOException("请求失败 (HTTP ${resp.statusCode})")
     }
-    if (ForumParser.isLoginPage(resp.body, resp.finalUrl) || !ForumParser.isLoggedIn(resp.body, resp.finalUrl)) {
+    if (!ForumParser.isLoggedIn(doc, resp.finalUrl)) {
         throw LoginRequiredException(loginUrl)
     }
     val expectedFile = if (outbox) "pm_outbox.php" else "pm_inbox.php"
@@ -114,7 +115,7 @@ internal fun parsePrivateMessagesResponse(
     ) {
         throw PmParseException("返回的页面与请求的私信信箱不一致")
     }
-    return PmParser.parseList(resp.body)
+    return PmParser.parseList(doc)
 }
 
 internal fun resolvePmDeletePostUrl(
@@ -186,15 +187,17 @@ internal suspend fun executeDeletePrivateMessage(
 
     val preResp = fetchGet(listUrl)
     val (postUrl, fields, targetUrl) = withContext(parseDispatcher) {
+        val doc = Jsoup.parse(preResp.body)
         val messages = parsePrivateMessagesResponse(
             resp = preResp,
             outbox = isOutbox,
             listUrl = listUrl,
-            loginUrl = loginUrl
+            loginUrl = loginUrl,
+            doc = doc
         )
         val target = messages.firstOrNull { it.id == targetId }
             ?: throw PmParseException("无法删除：当前列表中找不到目标私信")
-        val (action, formFields) = PmParser.parseDeleteForm(preResp.body, targetId)
+        val (action, formFields) = PmParser.parseDeleteForm(doc, targetId)
         val resolvedPostUrl = resolvePmDeletePostUrl(
             action = action,
             listPath = listPath,
@@ -215,12 +218,13 @@ internal suspend fun executeDeletePrivateMessage(
         )
     }
     val postError = withContext(parseDispatcher) {
+        val doc = Jsoup.parse(postResp.body)
         when {
-            ForumParser.isCloudflareChallenge(postResp.body) -> PmDeleteUnconfirmedException(
+            ForumParser.isCloudflareChallenge(doc) -> PmDeleteUnconfirmedException(
                 "删除请求返回安全验证，未能确认是否已删除，请完成验证后刷新列表",
                 CloudflareChallengeException(listUrl)
             )
-            ForumParser.isLoginPage(postResp.body, postResp.finalUrl) -> PmDeleteUnconfirmedException(
+            ForumParser.isLoginPage(doc, postResp.finalUrl) -> PmDeleteUnconfirmedException(
                 "删除请求返回登录页，未能确认是否已删除，请重新登录后刷新列表",
                 LoginRequiredException(loginUrl)
             )
@@ -238,14 +242,16 @@ internal suspend fun executeDeletePrivateMessage(
     val (updatedList, targetStillPresent) = try {
         val verifyResp = fetchGet(listUrl)
         withContext(parseDispatcher) {
+            val doc = Jsoup.parse(verifyResp.body)
             val parsed = parsePrivateMessagesResponse(
                 resp = verifyResp,
                 outbox = isOutbox,
                 listUrl = listUrl,
-                loginUrl = loginUrl
+                loginUrl = loginUrl,
+                doc = doc
             )
             val stillPresent = parsed.any { it.id == targetId } ||
-                PmParser.hasTarget(verifyResp.body, targetId, targetUrl)
+                PmParser.hasTarget(doc, targetId, targetUrl)
             parsed to stillPresent
         }
     } catch (e: CancellationException) {

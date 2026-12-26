@@ -19,6 +19,7 @@ import com.javlib.forum.data.model.UserPostsPage
 import com.javlib.forum.data.model.UserProfile
 import com.javlib.forum.data.model.UserPublicProfile
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
@@ -88,7 +89,10 @@ object ForumParser {
 
     fun isCloudflareChallenge(html: String): Boolean {
         if ('<' !in html) return false
-        val doc = Jsoup.parse(html)
+        return isCloudflareChallenge(Jsoup.parse(html))
+    }
+
+    internal fun isCloudflareChallenge(doc: Document): Boolean {
         if (doc.selectFirst("#rightcolumn, table.pubgroup, #publicposts") != null) return false
         val title = doc.title().trimEnd('.', '…').trim().lowercase()
         return title in CLOUDFLARE_TITLES ||
@@ -100,23 +104,29 @@ object ForumParser {
 
     fun isLoginPage(html: String, finalUrl: String = ""): Boolean {
         if (finalUrl.contains("login.php", ignoreCase = true)) return true
-        val doc = Jsoup.parse(html)
-        return doc.select("input[name=userid]").isNotEmpty() &&
-            doc.select("input[type=password]").isNotEmpty()
+        return isLoginPage(Jsoup.parse(html), finalUrl)
     }
 
-    fun isLoggedIn(html: String, finalUrl: String = ""): Boolean {
-        if (isLoginPage(html, finalUrl)) return false
-        val doc = Jsoup.parse(html)
-        return doc.select("a[href*=logout.php]").isNotEmpty() ||
-            doc.select("#userinfo").isNotEmpty() ||
-            doc.select("a[href*=mv_owned.php]").isNotEmpty() ||
-            doc.select("a[href*=pm_inbox.php]").isNotEmpty() ||
-            doc.select("table.pmlist").isNotEmpty()
-    }
+    internal fun isLoginPage(doc: Document, finalUrl: String): Boolean =
+        finalUrl.contains("login.php", ignoreCase = true) ||
+            (doc.selectFirst("input[name=userid]") != null &&
+                doc.selectFirst("input[type=password]") != null)
 
-    fun parseBoards(html: String): List<ForumBoard> {
-        val doc = Jsoup.parse(html)
+    fun isLoggedIn(html: String, finalUrl: String = ""): Boolean =
+        !finalUrl.contains("login.php", ignoreCase = true) && isLoggedIn(Jsoup.parse(html), finalUrl)
+
+    internal fun isLoggedIn(doc: Document, finalUrl: String): Boolean =
+        !isLoginPage(doc, finalUrl) && doc.selectFirst(
+            "a[href*=logout.php], #userinfo, a[href*=mv_owned.php], a[href*=pm_inbox.php], table.pmlist"
+        ) != null
+
+    fun parseBoards(html: String): List<ForumBoard> = parseBoardsOrNull(html) ?: DefaultBoards
+
+    internal fun parseBoards(doc: Document): List<ForumBoard> = parseBoardsOrNull(doc) ?: DefaultBoards
+
+    internal fun parseBoardsOrNull(html: String): List<ForumBoard>? = parseBoardsOrNull(Jsoup.parse(html))
+
+    private fun parseBoardsOrNull(doc: Document): List<ForumBoard>? {
         val rows = doc.select("table.pubgroup tr").drop(1)
         val result = mutableListOf<ForumBoard>()
 
@@ -140,11 +150,13 @@ object ForumParser {
                 lastPostTime = lastTime
             )
         }
-        return if (result.isNotEmpty()) result else DefaultBoards
+        return result.takeIf { it.isNotEmpty() }
     }
 
-    fun parseBoardTopics(html: String, boardId: Int, fallbackPage: Int): TopicListPage {
-        val doc = Jsoup.parse(html)
+    fun parseBoardTopics(html: String, boardId: Int, fallbackPage: Int): TopicListPage =
+        parseBoardTopics(Jsoup.parse(html), boardId, fallbackPage)
+
+    internal fun parseBoardTopics(doc: Document, boardId: Int, fallbackPage: Int): TopicListPage {
         val boardName = doc.selectFirst("#rightcolumn div.boxtitle")?.text()?.trim()
             ?.ifBlank { null }
             ?: DefaultBoards.find { it.id == boardId }?.name
@@ -197,8 +209,16 @@ object ForumParser {
         fallbackBoardId: Int,
         fallbackPage: Int,
         baseOrigin: String
+    ): TopicDetailPage = parseTopicDetail(Jsoup.parse(html), html, topicId, fallbackBoardId, fallbackPage, baseOrigin)
+
+    internal fun parseTopicDetail(
+        doc: Document,
+        html: String,
+        topicId: Int,
+        fallbackBoardId: Int,
+        fallbackPage: Int,
+        baseOrigin: String
     ): TopicDetailPage {
-        val doc = Jsoup.parse(html)
         val title = doc.selectFirst("div.boxtitle a.topictitle")?.text()?.trim()
             ?: doc.selectFirst("div.boxtitle")?.text()?.trim()
             ?: "主题 #$topicId"
@@ -559,9 +579,11 @@ object ForumParser {
     fun parsePmDeleteForm(html: String, pmId: String): Pair<String, Map<String, String>> =
         PmParser.parseDeleteForm(html, pmId)
 
-    fun parseAccountProfile(html: String, finalUrl: String = ""): UserProfile {
-        val doc = Jsoup.parse(html)
-        if (!isLoggedIn(html, finalUrl)) {
+    fun parseAccountProfile(html: String, finalUrl: String = ""): UserProfile =
+        parseAccountProfile(Jsoup.parse(html), finalUrl)
+
+    internal fun parseAccountProfile(doc: Document, finalUrl: String): UserProfile {
+        if (!isLoggedIn(doc, finalUrl)) {
             return UserProfile(loggedIn = false)
         }
         val infoBox = doc.selectFirst("#userinfo .titlebox")
@@ -593,8 +615,10 @@ object ForumParser {
         )
     }
 
-    fun parseFavUsers(html: String): FavUsersPage {
-        val doc = Jsoup.parse(html)
+    fun parseFavUsers(html: String): FavUsersPage =
+        parseFavUsers(Jsoup.parse(html))
+
+    internal fun parseFavUsers(doc: Document): FavUsersPage {
         val rightCol = doc.selectFirst("#rightcolumn") ?: doc.body()
         val form = rightCol.selectFirst("form[method=post]") ?: rightCol.selectFirst("form")
         val formAction = form?.attr("action")?.ifBlank { "mv_favusers.php" } ?: "mv_favusers.php"
@@ -643,8 +667,10 @@ object ForumParser {
         )
     }
 
-    fun parseSignaturePage(html: String): SignaturePage {
-        val doc = Jsoup.parse(html)
+    fun parseSignaturePage(html: String): SignaturePage =
+        parseSignaturePage(Jsoup.parse(html))
+
+    internal fun parseSignaturePage(doc: Document): SignaturePage {
         val rightCol = doc.selectFirst("#rightcolumn") ?: doc.body()
         // Official myac_editsign.php has two forms:
         // 1) form[name="listing"] with textarea#edit_text[name="m_text"]
@@ -668,8 +694,10 @@ object ForumParser {
         )
     }
 
-    fun parseCommentedList(html: String, fallbackPage: Int): CommentedListPage {
-        val doc = Jsoup.parse(html)
+    fun parseCommentedList(html: String, fallbackPage: Int): CommentedListPage =
+        parseCommentedList(Jsoup.parse(html), fallbackPage)
+
+    internal fun parseCommentedList(doc: Document, fallbackPage: Int): CommentedListPage {
         val rightCol = doc.selectFirst("#rightcolumn") ?: doc.body()
         val items = mutableListOf<CommentedItem>()
 
@@ -719,8 +747,10 @@ object ForumParser {
         )
     }
 
-    fun parseUserProfile(html: String, requestedUsername: String): UserPublicProfile {
-        val doc = Jsoup.parse(html)
+    fun parseUserProfile(html: String, requestedUsername: String): UserPublicProfile =
+        parseUserProfile(Jsoup.parse(html), requestedUsername)
+
+    internal fun parseUserProfile(doc: Document, requestedUsername: String): UserPublicProfile {
         val infoRoot = doc.selectFirst("#userinfo") ?: doc.body()
         val firstBox = infoRoot.selectFirst("div.titlebox") ?: infoRoot
         val strongEl = firstBox.selectFirst("strong")
@@ -761,11 +791,14 @@ object ForumParser {
         )
     }
 
-    fun parseUserPosts(html: String, username: String, fallbackPage: Int): UserPostsPage {
-        val doc = Jsoup.parse(html)
+    fun parseUserPosts(html: String, username: String, fallbackPage: Int): UserPostsPage =
+        parseUserPosts(Jsoup.parse(html), username, fallbackPage)
+
+    internal fun parseUserPosts(doc: Document, username: String, fallbackPage: Int): UserPostsPage {
         val tables = doc.select("#video_comments table.post")
             .ifEmpty { doc.select("table.post") }
         val items = mutableListOf<UserPostItem>()
+        val pageTitles = mutableMapOf<Int, String>()
 
         for (table in tables) {
             val id = table.id().removePrefix("post_").ifBlank {
@@ -775,10 +808,13 @@ object ForumParser {
                 ?: table.select("tr").firstOrNull()?.select("td")?.getOrNull(1)?.selectFirst("a[href]")
             val targetUrl = targetLink?.attr("href")?.trim().orEmpty()
             val rawLinkText = targetLink?.text()?.trim().orEmpty()
-            val parsedTarget = parseForumLink(targetUrl)
+            val topicId = (parseForumLink(targetUrl) as? ForumLinkTarget.Topic)?.topicId
+            val missingId = topicId?.takeIf {
+                rawLinkText.isBlank() || rawLinkText == "原始主题" || rawLinkText == "原始主題"
+            }
+            if (topicId != null && missingId == null) pageTitles[topicId] = rawLinkText
             val targetTitle = when {
-                (rawLinkText.isBlank() || rawLinkText == "原始主题" || rawLinkText == "原始主題") &&
-                    parsedTarget is ForumLinkTarget.Topic -> "主题 #${parsedTarget.topicId}"
+                missingId != null -> "主题 #$missingId"
                 rawLinkText.isNotBlank() -> rawLinkText
                 targetUrl.isNotBlank() -> "查看原帖"
                 else -> ""
@@ -812,7 +848,8 @@ object ForumParser {
                     targetUrl = targetUrl,
                     excerpt = excerpt.ifBlank { "（无正文摘要）" },
                     timestamp = timestamp,
-                    flagCode = flagCode
+                    flagCode = flagCode,
+                    missingTitleTopicId = missingId
                 )
             }
         }
@@ -820,7 +857,10 @@ object ForumParser {
         val (currentPage, totalPages, hasNext) = parsePagination(doc, fallbackPage)
         return UserPostsPage(
             username = username,
-            items = items,
+            items = if (pageTitles.isEmpty()) items else items.map { item ->
+                val title = item.missingTitleTopicId?.let(pageTitles::get)
+                if (title == null) item else item.copy(targetTitle = title, missingTitleTopicId = null)
+            },
             currentPage = currentPage,
             totalPages = totalPages,
             hasNextPage = hasNext
