@@ -63,7 +63,8 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
         onSetBlockedAuthors = appStateStore::setBlockedAuthors,
         onCloudflare = appStateStore::openCloudflareWebView,
         onLoginRequired = appStateStore::openLoginWebView,
-        onSnack = appStateStore::showSnack
+        onSnack = appStateStore::showSnack,
+        getSessionGeneration = appStateStore::currentSessionGeneration
     )
 
     val uiState: StateFlow<TopicUiState> = coordinator.uiState
@@ -144,7 +145,8 @@ internal class TopicCoordinator(
     private val onSetBlockedAuthors: (Set<String>) -> Unit,
     private val onCloudflare: (String) -> Unit,
     private val onLoginRequired: () -> Unit,
-    private val onSnack: (String) -> Unit
+    private val onSnack: (String) -> Unit,
+    private val getSessionGeneration: () -> Long = { 0L }
 ) {
     private val _uiState = MutableStateFlow(TopicUiState())
     val uiState: StateFlow<TopicUiState> = _uiState.asStateFlow()
@@ -156,6 +158,10 @@ internal class TopicCoordinator(
         val scrollIndex: Int,
         val scrollOffset: Int
     )
+
+    private data class PostWrite(val session: Long, val topicId: Int, val postId: String, val action: String)
+
+    private val pendingWrites = java.util.concurrent.ConcurrentHashMap.newKeySet<PostWrite>()
 
     private var topicJob: Job? = null
     private val pageGeneration = AtomicLong(0L)
@@ -396,9 +402,13 @@ internal class TopicCoordinator(
             return
         }
         val originGen = pageGeneration.get()
+        val write = PostWrite(getSessionGeneration(), topicId, "", "submitReplyNative")
+        if (!pendingWrites.add(write)) return
+        fun isCurrent() = pageGeneration.get() == originGen && getSessionGeneration() == write.session
         scope.launch {
+            if (!isCurrent()) return@launch
             _uiState.update {
-                if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = true, replyError = null) else it
+                if (isCurrent()) it.copy(isSubmittingReply = true, replyError = null) else it
             }
             try {
                 val res = submitPublicPost(
@@ -409,37 +419,37 @@ internal class TopicCoordinator(
                     jsPostId,
                     false
                 )
-                if (pageGeneration.get() != originGen) return@launch
+                if (!isCurrent()) return@launch
                 _uiState.update {
-                    if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = null) else it
+                    if (isCurrent()) it.copy(isSubmittingReply = false, replyError = null) else it
                 }
                 onSnack("回复已发送")
                 onSuccess()
                 openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
             } catch (e: CancellationException) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     _uiState.update {
-                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false) else it
+                        if (isCurrent()) it.copy(isSubmittingReply = false) else it
                     }
                 }
                 throw e
             } catch (e: CloudflareChallengeException) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     _uiState.update {
-                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
+                        if (isCurrent()) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
                     }
                     onCloudflare(e.targetUrl)
                 }
             } catch (e: Exception) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     val msg = e.message ?: "发送回复失败"
                     _uiState.update {
-                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = msg) else it
+                        if (isCurrent()) it.copy(isSubmittingReply = false, replyError = msg) else it
                     }
                     onSnack(msg)
                 }
             }
-        }
+        }.invokeOnCompletion { pendingWrites.remove(write) }
     }
 
     fun clearReplyError() {
@@ -459,9 +469,13 @@ internal class TopicCoordinator(
             return
         }
         val originGen = pageGeneration.get()
+        val write = PostWrite(getSessionGeneration(), topicId, postId.removePrefix("post_").trim(), "editPostNative")
+        if (!pendingWrites.add(write)) return
+        fun isCurrent() = pageGeneration.get() == originGen && getSessionGeneration() == write.session
         scope.launch {
+            if (!isCurrent()) return@launch
             _uiState.update {
-                if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = true, replyError = null) else it
+                if (isCurrent()) it.copy(isSubmittingReply = true, replyError = null) else it
             }
             try {
                 val res = submitPublicPost(
@@ -472,37 +486,37 @@ internal class TopicCoordinator(
                     postId.removePrefix("post_").trim(),
                     true
                 )
-                if (pageGeneration.get() != originGen) return@launch
+                if (!isCurrent()) return@launch
                 _uiState.update {
-                    if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = null) else it
+                    if (isCurrent()) it.copy(isSubmittingReply = false, replyError = null) else it
                 }
                 onSnack("已保存修改")
                 onSuccess()
                 openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
             } catch (e: CancellationException) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     _uiState.update {
-                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false) else it
+                        if (isCurrent()) it.copy(isSubmittingReply = false) else it
                     }
                 }
                 throw e
             } catch (e: CloudflareChallengeException) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     _uiState.update {
-                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
+                        if (isCurrent()) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
                     }
                     onCloudflare(e.targetUrl)
                 }
             } catch (e: Exception) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     val msg = e.message ?: "编辑失败"
                     _uiState.update {
-                        if (pageGeneration.get() == originGen) it.copy(isSubmittingReply = false, replyError = msg) else it
+                        if (isCurrent()) it.copy(isSubmittingReply = false, replyError = msg) else it
                     }
                     onSnack(msg)
                 }
             }
-        }
+        }.invokeOnCompletion { pendingWrites.remove(write) }
     }
 
     fun deletePostNative(
@@ -513,10 +527,14 @@ internal class TopicCoordinator(
         onTopicDeleted: (Int) -> Unit
     ) {
         val originGen = pageGeneration.get()
+        val write = PostWrite(getSessionGeneration(), topicId, postId.removePrefix("post_").trim(), "deletePostNative")
+        if (!pendingWrites.add(write)) return
+        fun isCurrent() = pageGeneration.get() == originGen && getSessionGeneration() == write.session
         scope.launch {
+            if (!isCurrent()) return@launch
             try {
                 val topicDeleted = deletePublicPost(postId)
-                if (pageGeneration.get() != originGen) return@launch
+                if (!isCurrent()) return@launch
                 if (topicDeleted) {
                     closeTopic()
                     onSnack("主题已删除")
@@ -528,48 +546,58 @@ internal class TopicCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     onCloudflare(e.targetUrl)
                 }
             } catch (e: Exception) {
-                if (pageGeneration.get() == originGen) {
+                if (isCurrent()) {
                     onSnack(e.message ?: "删除失败")
                 }
             }
-        }
+        }.invokeOnCompletion { pendingWrites.remove(write) }
     }
 
     fun followUserFromPost(username: String) {
         if (username.isBlank()) return
+        val session = getSessionGeneration()
         scope.launch {
+            if (session != getSessionGeneration()) return@launch
             try {
                 val msg = followUser(username)
+                if (session != getSessionGeneration()) return@launch
                 onAddFollowedAuthor(username)
                 onSnack(msg)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: CloudflareChallengeException) {
-                onCloudflare(e.targetUrl)
+                if (session == getSessionGeneration()) onCloudflare(e.targetUrl)
             } catch (e: LoginRequiredException) {
-                onLoginRequired()
+                if (session == getSessionGeneration()) onLoginRequired()
             } catch (e: Exception) {
-                onSnack(e.message ?: "关注失败")
+                if (session == getSessionGeneration()) onSnack(e.message ?: "关注失败")
             }
         }
     }
 
     fun blockUserFromPost(username: String, onBlacklistUpdated: () -> Unit = {}) {
         if (username.isBlank()) return
+        val session = getSessionGeneration()
         scope.launch {
+            if (session != getSessionGeneration()) return@launch
             try {
                 val blocked = blockUser(username)
+                if (session != getSessionGeneration()) return@launch
                 onSetBlockedAuthors(blocked)
                 onSnack("已拉黑 $username，其发言已折叠")
                 onBlacklistUpdated()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: CloudflareChallengeException) {
-                onCloudflare(e.targetUrl)
+                if (session == getSessionGeneration()) onCloudflare(e.targetUrl)
             } catch (e: LoginRequiredException) {
-                onLoginRequired()
+                if (session == getSessionGeneration()) onLoginRequired()
             } catch (e: Exception) {
-                onSnack("拉黑失败：${e.message}")
+                if (session == getSessionGeneration()) onSnack("拉黑失败：${e.message}")
             }
         }
     }

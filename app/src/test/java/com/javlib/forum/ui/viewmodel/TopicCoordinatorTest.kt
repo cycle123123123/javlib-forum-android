@@ -28,6 +28,46 @@ class TopicCoordinatorTest {
     )
 
     @Test
+    fun `pending writes suppress duplicate replies edits and deletions and allow retry`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val gate = CompletableDeferred<Unit>()
+            var replies = 0
+            var edits = 0
+            var deletes = 0
+            val coordinator = TopicCoordinator(
+                scope = scope,
+                fetchTopicDetail = { topicId, _, page -> topicDetail(topicId, page) },
+                submitPublicPost = { _, topicId, _, _, _, edit ->
+                    if (edit) edits++ else replies++
+                    gate.await()
+                    throw IOException("simulated write failure")
+                },
+                deletePublicPost = {
+                    deletes++
+                    gate.await()
+                    throw IOException("simulated write failure")
+                },
+                followUser = { "" },
+                blockUser = { emptySet() },
+                onRecordHistory = {}, onAddFollowedAuthor = {}, onSetBlockedAuthors = {},
+                onCloudflare = {}, onLoginRequired = {}, onSnack = {}
+            )
+            repeat(2) {
+                coordinator.submitReplyNative(100, 11, "title", "", "reply") {}
+                coordinator.editPostNative(100, 11, "title", "post_5", "edit") {}
+                coordinator.deletePostNative(100, 11, 1, "post_7") {}
+            }
+            assertEquals(listOf(1, 1, 1), listOf(replies, edits, deletes))
+            gate.complete(Unit)
+            coordinator.submitReplyNative(100, 11, "title", "", "reply") {}
+            assertEquals(2, replies)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `submitReplyNative stale completion after close and reopen same topic does not fire callback or reload`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {

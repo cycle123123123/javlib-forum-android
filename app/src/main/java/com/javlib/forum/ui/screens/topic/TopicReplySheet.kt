@@ -160,7 +160,7 @@ internal fun TopicReplySheet(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(IosColors.Fill)
-                            .clickable { onDraftChange(draft + tag) }
+                            .clickable(enabled = !isSubmittingReply) { onDraftChange(draft + tag) }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(text = label, color = IosColors.Label, fontSize = 12.sp)
@@ -170,6 +170,7 @@ internal fun TopicReplySheet(
 
             OutlinedTextField(
                 value = draft,
+                readOnly = isSubmittingReply,
                 onValueChange = {
                     onDraftChange(it)
                     if (replyError != null) onClearReplyError()
