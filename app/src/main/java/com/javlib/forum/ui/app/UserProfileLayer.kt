@@ -52,6 +52,7 @@ fun UserProfileLayer(
                 } else {
                     null
                 },
+                onVisiblePosts = userProfileViewModel::onVisiblePosts,
                 onLoadPostsPage = { page -> userProfileViewModel.loadUserPostsPage(page) },
                 onOpenPostTarget = { url ->
                     when (val target = ForumParser.parseForumLink(url)) {

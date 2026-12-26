@@ -540,6 +540,7 @@ class UserProfileCoordinatorTest {
             val item1 = UserPostItem(
                 id = "p1",
                 targetTitle = "主题 #777",
+                missingTitleTopicId = 777,
                 targetUrl = "publictopic.php?id=777&page=1",
                 excerpt = "first",
                 timestamp = "2026-01-01"
@@ -547,13 +548,15 @@ class UserProfileCoordinatorTest {
             val cachedItem = UserPostItem(
                 id = "p2",
                 targetTitle = "主题 #888",
+                missingTitleTopicId = 888,
                 targetUrl = "publictopic.php?id=888&page=1",
                 excerpt = "cached",
                 timestamp = "2026-01-02"
             )
             val page2Item = UserPostItem(
                 id = "p3",
-                targetTitle = "Page2 Title",
+                targetTitle = "主题 #777",
+                missingTitleTopicId = 777,
                 targetUrl = "publictopic.php?id=777&page=2",
                 excerpt = "second",
                 timestamp = "2026-01-03"
@@ -584,15 +587,22 @@ class UserProfileCoordinatorTest {
             assertEquals("主题 #777", p1Items[0].targetTitle)
             assertEquals("Cached 888", p1Items[1].targetTitle)
 
+            val firstVersion = h.coordinator.uiState.value.postsVersion
+            h.coordinator.onVisiblePosts(firstVersion, listOf(0, 1))
+            assertEquals(1, titleCalls)
             // Switch to page 2 while page 1's title backfill for tid=777 is still suspended
             h.coordinator.loadUserPostsPage(2)
             assertEquals(2, h.coordinator.uiState.value.postsPage!!.currentPage)
-            assertEquals("Page2 Title", h.coordinator.uiState.value.postsPage!!.items[0].targetTitle)
+            assertEquals("主题 #777", h.coordinator.uiState.value.postsPage!!.items[0].targetTitle)
 
+            h.coordinator.onVisiblePosts(firstVersion, listOf(0))
+            assertEquals(1, titleCalls)
+            h.coordinator.onVisiblePosts(h.coordinator.uiState.value.postsVersion, listOf(0))
+            assertEquals(2, titleCalls)
             // Stale title resolution for page 1 completes -> must NOT overwrite page 2's item for tid=777
             title1Gate.complete("Stale Title 777")
             assertEquals(2, h.coordinator.uiState.value.postsPage!!.currentPage)
-            assertEquals("Page2 Title", h.coordinator.uiState.value.postsPage!!.items[0].targetTitle)
+            assertEquals("主题 #777", h.coordinator.uiState.value.postsPage!!.items[0].targetTitle)
 
             // Active title resolution for page 2 completes -> updates page 2 normally
             title2Gate.complete("Fresh Title 777")
@@ -610,6 +620,7 @@ class UserProfileCoordinatorTest {
             val item = UserPostItem(
                 id = "p1",
                 targetTitle = "主题 #777",
+                missingTitleTopicId = 777,
                 targetUrl = "publictopic.php?id=777&page=1",
                 excerpt = "first",
                 timestamp = "2026-01-01"
@@ -624,6 +635,7 @@ class UserProfileCoordinatorTest {
             h.coordinator.openUserProfile("Alice")
             assertEquals("主题 #777", h.coordinator.uiState.value.postsPage!!.items[0].targetTitle)
 
+            h.coordinator.onVisiblePosts(h.coordinator.uiState.value.postsVersion, listOf(0))
             titleGate.complete("Resolved 777")
             assertEquals("Resolved 777", h.coordinator.uiState.value.postsPage!!.items[0].targetTitle)
         } finally {
@@ -659,6 +671,100 @@ class UserProfileCoordinatorTest {
             assertTrue(h.followed.isEmpty())
             assertFalse(h.coordinator.uiState.value.profile!!.isFollowed)
             assertTrue(h.snacks.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun missing(id: Int) = UserPostItem(
+        id = "p$id", targetTitle = "主题 #$id", targetUrl = "publictopic.php?id=$id",
+        excerpt = "post", timestamp = "", missingTitleTopicId = id
+    )
+
+    @Test
+    fun `only visible missing titles are requested and duplicate topics share the result`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val calls = mutableListOf<Int>()
+            val rows = listOf(
+                missing(1), missing(2), missing(2).copy(id = "repeat"),
+                missing(3).copy(targetTitle = "Original", missingTitleTopicId = null), missing(4)
+            )
+            val h = Harness(scope,
+                fetchPostsImpl = { u, p -> postsPage(u, p, rows) },
+                cachedTitleImpl = { if (it == 3 || it == 4) "Cached" else null },
+                fetchTitleImpl = { calls.add(it); "Resolved $it" }
+            )
+            h.coordinator.openUserProfile("Alice")
+            val version = h.coordinator.uiState.value.postsVersion
+            assertTrue(calls.isEmpty())
+            h.coordinator.onVisiblePosts(version, listOf(1, 2, 3, 4))
+            assertEquals(listOf(2), calls)
+            assertEquals(listOf("主题 #1", "Resolved 2", "Resolved 2", "Original", "Cached"),
+                h.coordinator.uiState.value.postsPage!!.items.map { it.targetTitle })
+            h.coordinator.onVisiblePosts(version, listOf(0, 1))
+            assertEquals(listOf(2, 1), calls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `scrolling replaces queued work and late cache hits do not fetch`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val gate = CompletableDeferred<String>()
+            val calls = mutableListOf<Int>()
+            val h = Harness(scope,
+                fetchPostsImpl = { u, p -> postsPage(u, p, (1..4).map(::missing)) },
+                fetchTitleImpl = { calls.add(it); if (it == 1) gate.await() else "title" }
+            )
+            h.coordinator.openUserProfile("Alice")
+            val version = h.coordinator.uiState.value.postsVersion
+            h.coordinator.onVisiblePosts(version, listOf(0, 1))
+            h.coordinator.onVisiblePosts(version, listOf(2, 3))
+            h.cachedTitleImpl = { if (it == 3) "Late cache" else null }
+            gate.complete("First")
+            assertEquals(listOf(1, 4), calls)
+            assertEquals("Late cache", h.coordinator.uiState.value.postsPage!!.items[2].targetTitle)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a page never requests more than ten topics even when results are missing`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val calls = mutableListOf<Int>()
+            val h = Harness(scope,
+                fetchPostsImpl = { u, p -> postsPage(u, p, (1..14).map(::missing)) },
+                fetchTitleImpl = { calls.add(it); null }
+            )
+            h.coordinator.openUserProfile("Alice")
+            val version = h.coordinator.uiState.value.postsVersion
+            h.coordinator.onVisiblePosts(version, listOf(13))
+            h.coordinator.onVisiblePosts(version, (0..13).toList())
+            assertEquals(listOf(14) + (1..9), calls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `challenge stops optional title reads without interrupting profile`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val calls = mutableListOf<Int>()
+            val h = Harness(scope,
+                fetchPostsImpl = { u, p -> postsPage(u, p, (1..3).map(::missing)) },
+                fetchTitleImpl = { calls.add(it); throw CloudflareChallengeException("verify") }
+            )
+            h.coordinator.openUserProfile("Alice")
+            h.coordinator.onVisiblePosts(h.coordinator.uiState.value.postsVersion, listOf(0, 1, 2))
+            assertEquals(listOf(1), calls)
+            assertTrue(h.cloudflareUrls.isEmpty())
+            assertNull(h.coordinator.uiState.value.postsError)
         } finally {
             scope.cancel()
         }

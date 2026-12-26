@@ -39,6 +39,14 @@ data class FeedUiState(
     val composeError: String? = null
 )
 
+internal fun FeedUiState.forNewSite() = copy(
+    boards = DefaultBoards,
+    boardSearchQuery = "",
+    topicListPage = null,
+    isLoadingFeed = false,
+    feedError = null
+)
+
 class FeedViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as JavLibApplication
     private val repository = app.repository
@@ -47,8 +55,13 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = _uiState.asStateFlow()
 
-    private var bootstrapJob: Job? = null
-    private var feedJob: Job? = null
+    private val loader = FeedLoader(
+        scope = viewModelScope,
+        state = _uiState,
+        fetchBoards = repository::fetchBoards,
+        fetchTopics = repository::fetchBoardTopics,
+        onCloudflare = appStateStore::openCloudflareWebView
+    )
     private var searchDebounceJob: Job? = null
 
     private val composeCoordinator = ComposeTopicCoordinator(
@@ -63,11 +76,8 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
             )
         },
         onRefreshAfterCreate = { gid ->
-            if (_uiState.value.activeBoardId != gid) {
-                selectBoard(gid)
-            } else {
-                loadBoardTopics(gid, 1)
-            }
+            loader.cancel()
+            if (_uiState.value.activeBoardId != gid) selectBoard(gid) else loadBoardTopics(gid, 1)
         },
         onCloudflare = appStateStore::openCloudflareWebView,
         onLoginRequired = appStateStore::openLoginWebView,
@@ -75,42 +85,20 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        bootstrapBoardsAndFeed()
+        loader.bootstrap()
         appStateStore.loadAccountProfile()
     }
 
-    fun bootstrapBoardsAndFeed() {
-        bootstrapJob?.cancel()
-        bootstrapJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFeed = true, feedError = null) }
-            try {
-                val boards = repository.fetchBoards()
-                val currentId = _uiState.value.activeBoardId
-                val preferredBoard = boards.find { it.id == currentId }
-                    ?: boards.maxByOrNull { it.topicsCount.replace(",", "").toIntOrNull() ?: 0 }
-                    ?: boards.firstOrNull()
-                val targetGid = preferredBoard?.id ?: currentId
-                _uiState.update {
-                    it.copy(
-                        boards = boards,
-                        activeBoardId = targetGid
-                    )
-                }
-                loadBoardTopics(boardId = targetGid, page = 1, titleQuery = "")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingFeed = false,
-                        feedError = "触发 Cloudflare 安全验证，请在弹窗中完成验证"
-                    )
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
-            } catch (e: Exception) {
-                loadBoardTopics(_uiState.value.activeBoardId, 1)
-            }
-        }
+    fun resetForSiteChange() {
+        loader.cancel()
+        searchDebounceJob?.cancel()
+        _uiState.update { it.forNewSite() }
+    }
+
+    fun refreshFeedForSession() {
+        searchDebounceJob?.cancel()
+        loader.cancel()
+        loader.bootstrap()
     }
 
     fun selectTab(tab: MainTab) {
@@ -118,13 +106,14 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
             composeCoordinator.closeComposeTopic()
         }
         _uiState.update { it.copy(activeTab = tab) }
-        if (tab == MainTab.FORUM && _uiState.value.topicListPage == null) {
+        if (tab == MainTab.FORUM && _uiState.value.topicListPage == null &&
+            !_uiState.value.isLoadingFeed && _uiState.value.feedError == null
+        ) {
             loadBoardTopics(_uiState.value.activeBoardId, 1)
         }
     }
 
     fun selectBoard(boardId: Int, switchToForumTab: Boolean = false, page: Int = 1) {
-        bootstrapJob?.cancel()
         searchDebounceJob?.cancel()
         _uiState.update {
             it.copy(
@@ -143,6 +132,7 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
         if (query.isEmpty()) {
             searchDebounceJob = viewModelScope.launch {
                 delay(250L)
+                searchDebounceJob = null
                 loadBoardTopics(boardId = _uiState.value.activeBoardId, page = 1, titleQuery = "")
             }
         }
@@ -182,37 +172,13 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
         page: Int = 1,
         titleQuery: String = _uiState.value.boardSearchQuery
     ) {
-        feedJob?.cancel()
-        feedJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFeed = true, feedError = null) }
-            try {
-                val result = repository.fetchBoardTopics(boardId, page, titleQuery)
-                _uiState.update {
-                    it.copy(
-                        topicListPage = result,
-                        isLoadingFeed = false,
-                        feedError = null
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingFeed = false,
-                        feedError = "触发 Cloudflare 安全验证，请在弹窗中完成验证"
-                    )
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingFeed = false,
-                        feedError = e.message ?: "加载帖子列表失败"
-                    )
-                }
-            }
-        }
+        searchDebounceJob?.cancel()
+        loader.load(boardId, page, titleQuery)
+    }
+
+    fun refreshAfterTopicDeleted(boardId: Int) {
+        loader.cancel()
+        loadBoardTopics(boardId, 1)
     }
 
     fun clearSearchDraft() {

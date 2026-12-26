@@ -131,11 +131,13 @@ private fun JavLibForumApp(
 
     LaunchedEffect(Unit) {
         appStateStore.refreshEvents.collect { event ->
+            if (event.siteChanged) feedViewModel.resetForSiteChange()
             if (event.refreshFeedOrTopic) {
                 if (topicViewModel.uiState.value.openTopicDetail != null) {
                     topicViewModel.refreshCurrentTopic()
+                    if (event.siteChanged) feedViewModel.refreshFeedForSession()
                 } else {
-                    feedViewModel.bootstrapBoardsAndFeed()
+                    feedViewModel.refreshFeedForSession()
                 }
             }
             if (event.refreshPm) {
@@ -291,7 +293,7 @@ private fun JavLibForumApp(
                 },
                 onPmUser = { author -> pmViewModel.openPmModal(author) },
                 onCopyFeedback = { msg -> appStateStore.showSnack(msg) },
-                onTopicDeleted = { bid -> feedViewModel.loadBoardTopics(bid, 1) }
+                onTopicDeleted = feedViewModel::refreshAfterTopicDeleted
             )
         }
 

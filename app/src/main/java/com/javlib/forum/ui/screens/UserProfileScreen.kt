@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,10 +49,29 @@ fun UserProfileScreen(
     onToggleBlock: () -> Unit,
     onFilterTopicAuthor: ((String) -> Unit)? = null,
     onLoadPostsPage: (Int) -> Unit,
+    onVisiblePosts: (Long, List<Int>) -> Unit,
     onOpenPostTarget: (String) -> Unit
 ) {
     val displayName = state.profile?.username ?: state.activeUsername.orEmpty()
     val postsPage = state.postsPage
+    val listState = rememberLazyListState()
+    val version = state.postsVersion
+    val postKeyPrefix = "post:$version:"
+    LaunchedEffect(listState, version) {
+        if (version == 0L) return@LaunchedEffect
+        try {
+            snapshotFlow {
+                if (listState.isScrollInProgress) emptyList() else {
+                    listState.layoutInfo.visibleItemsInfo.mapNotNull { row ->
+                        val key = row.key as? String ?: return@mapNotNull null
+                        if (key.startsWith(postKeyPrefix)) key.substringAfterLast(':').toIntOrNull() else null
+                    }
+                }
+            }.collect { onVisiblePosts(version, it) }
+        } finally {
+            onVisiblePosts(version, emptyList())
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -89,6 +111,7 @@ fun UserProfileScreen(
         IosHairline()
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -301,7 +324,7 @@ fun UserProfileScreen(
                     }
                 }
             } else {
-                itemsIndexed(postsPage.items, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
+                itemsIndexed(postsPage.items, key = { idx, _ -> "$postKeyPrefix$idx" }) { _, item ->
                     IosGroupedCard {
                         Column(
                             modifier = Modifier

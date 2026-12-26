@@ -7,8 +7,7 @@ import com.javlib.forum.JavLibApplication
 import com.javlib.forum.data.model.UserPostsPage
 import com.javlib.forum.data.model.UserPublicProfile
 import com.javlib.forum.data.network.CloudflareChallengeException
-import com.javlib.forum.data.network.ForumLinkTarget
-import com.javlib.forum.data.network.ForumParser
+import com.javlib.forum.data.network.ReadUnavailableException
 import com.javlib.forum.data.network.LoginRequiredException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -27,6 +27,7 @@ data class UserProfileUiState(
     val openedFromTopicId: Int? = null,
     val profile: UserPublicProfile? = null,
     val postsPage: UserPostsPage? = null,
+    val postsVersion: Long = 0L,
     val isLoadingProfile: Boolean = false,
     val isLoadingPosts: Boolean = false,
     val profileError: String? = null,
@@ -96,6 +97,8 @@ class UserProfileViewModel(application: Application) : AndroidViewModel(applicat
 
     fun loadUserPostsPage(page: Int) = coordinator.loadUserPostsPage(page)
 
+    fun onVisiblePosts(version: Long, indices: List<Int>) = coordinator.onVisiblePosts(version, indices)
+
     fun toggleFollow() = coordinator.toggleFollow()
 
     fun toggleBlock() = coordinator.toggleBlock()
@@ -145,6 +148,7 @@ internal class UserProfileCoordinator(
     private var profileJob: Job? = null
     private var postsJob: Job? = null
     private var resolveTitlesJob: Job? = null
+    private val visiblePosts = MutableStateFlow<List<Int>>(emptyList())
 
     private val pageGeneration = AtomicLong(0L)
     private val postsGeneration = AtomicLong(0L)
@@ -201,6 +205,7 @@ internal class UserProfileCoordinator(
         profileJob?.cancel()
         postsJob?.cancel()
         resolveTitlesJob?.cancel()
+        visiblePosts.value = emptyList()
 
         val originSession = getSessionKey()
         val readStartRelationVersion = relationVersion.get()
@@ -284,6 +289,7 @@ internal class UserProfileCoordinator(
         val originPostsGen = postsGeneration.incrementAndGet()
         postsJob?.cancel()
         resolveTitlesJob?.cancel()
+        visiblePosts.value = emptyList()
 
         val originSession = getSessionKey()
 
@@ -297,18 +303,17 @@ internal class UserProfileCoordinator(
                 if (!isCurrentPosts(originPageGen, originPostsGen)) return@launch
                 val sameSession = originSession.isSameAs(getSessionKey())
                 val enrichedItems = rawPosts.items.map { item ->
+                    val id = item.missingTitleTopicId ?: return@map item
                     if (!sameSession) return@map item
-                    val link = ForumParser.parseForumLink(item.targetUrl)
-                    val cachedTitle = (link as? ForumLinkTarget.Topic)?.let {
-                        getCachedTopicTitle(it.topicId)
-                    }
-                    if (!cachedTitle.isNullOrBlank()) item.copy(targetTitle = cachedTitle) else item
+                    val title = getCachedTopicTitle(id)
+                    if (title.isNullOrBlank()) item else item.copy(targetTitle = title, missingTitleTopicId = null)
                 }
                 val initialPage = rawPosts.copy(items = enrichedItems)
                 _uiState.update { state ->
                     if (!isCurrentPosts(originPageGen, originPostsGen)) return@update state
                     state.copy(
                         postsPage = initialPage,
+                        postsVersion = originPostsGen,
                         isLoadingPosts = false,
                         postsError = null
                     )
@@ -339,48 +344,58 @@ internal class UserProfileCoordinator(
         }
     }
 
+    fun onVisiblePosts(version: Long, indices: List<Int>) {
+        if (version == postsGeneration.get()) visiblePosts.value = indices
+    }
+
     private fun resolveMissingTopicTitles(
         postsPage: UserPostsPage,
         originPageGen: Long,
         originPostsGen: Long,
         originSession: UserProfileSessionKey
     ) {
-        val uncachedTopicIds = postsPage.items.mapNotNull { item ->
-            val topic = ForumParser.parseForumLink(item.targetUrl) as? ForumLinkTarget.Topic ?: return@mapNotNull null
-            topic.topicId.takeIf { getCachedTopicTitle(it) == null }
-        }.distinct().take(10)
-        if (uncachedTopicIds.isEmpty()) return
+        val pending = postsPage.items.mapNotNull { it.missingTitleTopicId }.toMutableSet()
+        if (pending.isEmpty()) return
 
-        resolveTitlesJob?.cancel()
+        fun current() = isCurrentPosts(originPageGen, originPostsGen) && originSession.isSameAs(getSessionKey())
+        fun nextVisible(indices: List<Int>) = indices.firstNotNullOfOrNull { index ->
+            postsPage.items.getOrNull(index)?.missingTitleTopicId?.takeIf { it in pending }
+        }
+
         resolveTitlesJob = scope.launch {
-            for ((idx, tid) in uncachedTopicIds.withIndex()) {
-                if (!isCurrentPosts(originPageGen, originPostsGen)) return@launch
-                if (!originSession.isSameAs(getSessionKey())) return@launch
+            var requests = 0
+            while (pending.isNotEmpty() && requests < 10 && current()) {
+                visiblePosts.first { nextVisible(it) != null }
+                // Recheck after scrolling settles instead of draining a stale list of rows.
+                delay(titleResolveDelayMs)
+                if (!current()) return@launch
+                val tid = nextVisible(visiblePosts.value) ?: continue
+                pending.remove(tid)
                 val resolved = try {
-                    fetchTopicTitle(tid)
+                    getCachedTopicTitle(tid)?.takeIf { it.isNotBlank() } ?: run {
+                        requests++
+                        fetchTopicTitle(tid)
+                    }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (_: CloudflareChallengeException) {
+                    return@launch
+                } catch (_: LoginRequiredException) {
+                    return@launch
+                } catch (_: ReadUnavailableException) {
+                    return@launch
                 } catch (_: Exception) {
                     null
                 }
-                if (!isCurrentPosts(originPageGen, originPostsGen)) return@launch
-                if (!resolved.isNullOrBlank() && originSession.isSameAs(getSessionKey())) {
-                    _uiState.update { state ->
-                        if (!isCurrentPosts(originPageGen, originPostsGen)) return@update state
-                        val curPage = state.postsPage ?: return@update state
-                        val nextItems = curPage.items.map { item ->
-                            val link = ForumParser.parseForumLink(item.targetUrl)
-                            if (link is ForumLinkTarget.Topic && link.topicId == tid) {
-                                item.copy(targetTitle = resolved)
-                            } else {
-                                item
-                            }
-                        }
-                        state.copy(postsPage = curPage.copy(items = nextItems))
-                    }
-                }
-                if (titleResolveDelayMs > 0L && idx < uncachedTopicIds.lastIndex) {
-                    delay(titleResolveDelayMs)
+                if (!current()) return@launch
+                if (resolved.isNullOrBlank()) continue
+                _uiState.update { state ->
+                    val page = state.postsPage ?: return@update state
+                    if (state.postsVersion != originPostsGen) return@update state
+                    state.copy(postsPage = page.copy(items = page.items.map { item ->
+                        if (item.missingTitleTopicId != tid) item
+                        else item.copy(targetTitle = resolved, missingTitleTopicId = null)
+                    }))
                 }
             }
         }
@@ -533,6 +548,7 @@ internal class UserProfileCoordinator(
         profileJob?.cancel()
         postsJob?.cancel()
         resolveTitlesJob?.cancel()
+        visiblePosts.value = emptyList()
         _uiState.update { UserProfileUiState() }
     }
 }
