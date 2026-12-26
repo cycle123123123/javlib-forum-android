@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 data class DetectedImageFormat(
     val mimeType: String,
@@ -75,79 +76,87 @@ object ImageSaver {
         httpClient: OkHttpClient
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            var contentType: String? = null
-            var bytes: ByteArray? = null
-
-            // Reuse Coil disk cache snapshot if available to avoid re-downloading large GIFs
             val diskCache = runCatching { Coil.imageLoader(context).diskCache }.getOrNull()
             diskCache?.openSnapshot(imageUrl)?.use { snapshot ->
                 val file = snapshot.data.toFile()
-                if (file.exists() && file.length() > 0L) {
-                    bytes = file.readBytes()
+                if (file.isFile && file.length() > 0L) {
+                    return@runCatching file.inputStream().use { saveImage(context, it, null, imageUrl) }
                 }
             }
 
-            if (bytes == null) {
-                val request = Request.Builder().url(imageUrl).build()
-                httpClient.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("下载失败 (HTTP ${resp.code})")
-                    }
-                    contentType = resp.header("Content-Type")
-                    bytes = resp.body?.bytes() ?: throw IOException("响应内容为空")
-                }
+            val request = Request.Builder().url(imageUrl).build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("下载失败 (HTTP ${response.code})")
+                val body = response.body ?: throw IOException("响应内容为空")
+                saveImage(context, body.byteStream(), response.header("Content-Type"), imageUrl)
             }
-
-            val finalBytes = bytes ?: throw IOException("无法读取图片数据")
-            if (finalBytes.isEmpty()) {
-                throw IOException("图片数据为空")
-            }
-
-            val format = detectImageFormat(finalBytes, contentType, imageUrl)
-            val fileName = "javlib_${System.currentTimeMillis()}.${format.extension}"
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, format.mimeType)
-                    put(
-                        MediaStore.Images.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_PICTURES}/JAVLibForum"
-                    )
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IOException("无法创建相册文件")
-                try {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        out.write(finalBytes)
-                    } ?: throw IOException("无法写入相册")
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                } catch (e: Exception) {
-                    runCatching { resolver.delete(uri, null, null) }
-                    throw e
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-                val appDir = File(picturesDir, "JAVLibForum")
-                if (!appDir.exists() && !appDir.mkdirs()) {
-                    throw IOException("无法创建 Pictures/JAVLibForum 目录")
-                }
-                val outFile = File(appDir, fileName)
-                outFile.writeBytes(finalBytes)
-                MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf(outFile.absolutePath),
-                    arrayOf(format.mimeType),
-                    null
-                )
-            }
-
-            "已保存 ${format.extension.uppercase()} 到相册 ($fileName)"
         }
+    }
+
+    private fun saveImage(context: Context, input: InputStream, contentType: String?, imageUrl: String): String {
+        val source = input.buffered()
+        source.mark(12)
+        val header = ByteArray(12)
+        var count = 0
+        while (count < header.size) {
+            val read = source.read(header, count, header.size - count)
+            if (read == -1) break
+            count += read
+        }
+        source.reset()
+        if (count == 0) throw IOException("图片数据为空")
+        if (contentType?.startsWith("text/", ignoreCase = true) == true ||
+            String(header, 0, count, Charsets.US_ASCII).trimStart().startsWith("<")
+        ) throw IOException("服务器未返回图片")
+        val format = detectImageFormat(header.copyOf(count), contentType, imageUrl)
+        val fileName = "javlib_${System.currentTimeMillis()}.${format.extension}"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, format.mimeType)
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_PICTURES}/JAVLibForum"
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("无法创建相册文件")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    source.copyTo(out)
+                } ?: throw IOException("无法写入相册")
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            val appDir = File(picturesDir, "JAVLibForum")
+            if (!appDir.exists() && !appDir.mkdirs()) {
+                throw IOException("无法创建 Pictures/JAVLibForum 目录")
+            }
+            val outFile = File(appDir, fileName)
+            try {
+                outFile.outputStream().use { source.copyTo(it) }
+            } catch (e: Exception) {
+                outFile.delete()
+                throw e
+            }
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(outFile.absolutePath),
+                arrayOf(format.mimeType),
+                null
+            )
+        }
+
+        return "已保存 ${format.extension.uppercase()} 到相册 ($fileName)"
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,6 +46,7 @@ import com.javlib.forum.data.model.SignaturePage
 import com.javlib.forum.data.model.SocialUserItem
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
+import com.javlib.forum.ui.theme.IosGroupedRow
 import com.javlib.forum.ui.theme.IosHairline
 
 @Composable
@@ -121,7 +124,7 @@ fun FavUsersScreen(
                 .fillMaxWidth()
                 .weight(1f),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.Top
         ) {
             if (isLoading && page == null) {
                 item { LoadingCenter() }
@@ -138,74 +141,72 @@ fun FavUsersScreen(
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
-                item {
-                    IosGroupedCard {
-                        page.users.forEachIndexed { idx, user ->
+                itemsIndexed(page.users, key = { index, user -> "${user.username}:$index" }) { idx, user ->
+                    IosGroupedRow(idx == 0, idx == page.users.lastIndex, Modifier.padding(top = if (idx == 0) 12.dp else 0.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onOpenUserProfile(user.username) }
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onOpenUserProfile(user.username) }
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(IosColors.BlueSoft),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(IosColors.BlueSoft),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = user.username.take(1).uppercase(),
-                                            color = IosColors.Blue,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Column {
-                                        Text(
-                                            text = user.username,
-                                            color = IosColors.Label,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        if (user.subtitle.isNotBlank()) {
-                                            Text(
-                                                text = user.subtitle,
-                                                color = IosColors.Muted,
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text(
-                                        text = "私信",
+                                        text = user.username.take(1).uppercase(),
                                         color = IosColors.Blue,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable { onPmUser(user.username) }
-                                    )
-                                    Text(
-                                        text = "取关",
-                                        color = if (!isMutating) IosColors.Red else IosColors.Muted,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable(enabled = !isMutating) { onRemoveUser(user) }
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
+                                Column {
+                                    Text(
+                                        text = user.username,
+                                        color = IosColors.Label,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (user.subtitle.isNotBlank()) {
+                                        Text(
+                                            text = user.subtitle,
+                                            color = IosColors.Muted,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
                             }
-                            if (idx < page.users.lastIndex) {
-                                IosHairline(modifier = Modifier.padding(start = 64.dp))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "私信",
+                                    color = IosColors.Blue,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable { onPmUser(user.username) }
+                                )
+                                Text(
+                                    text = "取关",
+                                    color = if (!isMutating) IosColors.Red else IosColors.Muted,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable(enabled = !isMutating) { onRemoveUser(user) }
+                                )
                             }
+                        }
+                        if (idx < page.users.lastIndex) {
+                            IosHairline(modifier = Modifier.padding(start = 64.dp))
                         }
                     }
                 }
@@ -365,7 +366,7 @@ fun BlacklistScreen(
                 .fillMaxWidth()
                 .weight(1f),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.Top
         ) {
             if (isLoading && page == null) {
                 item { LoadingCenter() }
@@ -431,45 +432,46 @@ fun BlacklistScreen(
                         text = "已屏蔽列表 (${page.users.size})",
                         color = IosColors.Muted,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp)
                     )
                 }
 
                 if (page.users.isEmpty()) {
-                    item { EmptyCard("黑名单中暂无任何用户") }
-                } else {
                     item {
-                        IosGroupedCard {
-                            page.users.forEachIndexed { idx, user ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = user.username,
-                                            color = IosColors.Label,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        if (user.subtitle.isNotBlank()) {
-                                            Text(user.subtitle, color = IosColors.Muted, fontSize = 12.sp)
-                                        }
-                                    }
+                        Spacer(Modifier.height(14.dp))
+                        EmptyCard("黑名单中暂无任何用户")
+                    }
+                } else {
+                    itemsIndexed(page.users, key = { index, user -> "${user.username}:$index" }) { idx, user ->
+                        IosGroupedRow(idx == 0, idx == page.users.lastIndex, Modifier.padding(top = if (idx == 0) 14.dp else 0.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "移除",
-                                        color = if (!isMutating) IosColors.Red else IosColors.Muted,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable(enabled = !isMutating) { onRemoveUser(user) }
+                                        text = user.username,
+                                        color = IosColors.Label,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
+                                    if (user.subtitle.isNotBlank()) {
+                                        Text(user.subtitle, color = IosColors.Muted, fontSize = 12.sp)
+                                    }
                                 }
-                                if (idx < page.users.lastIndex) {
-                                    IosHairline(modifier = Modifier.padding(start = 16.dp))
-                                }
+                                Text(
+                                    text = "移除",
+                                    color = if (!isMutating) IosColors.Red else IosColors.Muted,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable(enabled = !isMutating) { onRemoveUser(user) }
+                                )
+                            }
+                            if (idx < page.users.lastIndex) {
+                                IosHairline(modifier = Modifier.padding(start = 16.dp))
                             }
                         }
                     }
@@ -506,7 +508,7 @@ fun CommentedListScreen(
                 .fillMaxWidth()
                 .weight(1f),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.Top
         ) {
             if (isLoading && page == null) {
                 item { LoadingCenter() }
@@ -515,35 +517,33 @@ fun CommentedListScreen(
             } else if (page == null || page.items.isEmpty()) {
                 item { EmptyCard("暂时还没有参与讨论过的记录") }
             } else {
-                item {
-                    IosGroupedCard {
-                        page.items.forEachIndexed { idx, item ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenItem(item) }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                itemsIndexed(page.items, key = { index, item -> "${item.id}:$index" }) { idx, item ->
+                    IosGroupedRow(idx == 0, idx == page.items.lastIndex) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenItem(item) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = item.title,
+                                color = IosColors.Label,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.timestamp.isNotBlank()) {
                                 Text(
-                                    text = item.title,
-                                    color = IosColors.Label,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = item.timestamp,
+                                    color = IosColors.Muted,
+                                    fontSize = 12.sp
                                 )
-                                if (item.timestamp.isNotBlank()) {
-                                    Text(
-                                        text = item.timestamp,
-                                        color = IosColors.Muted,
-                                        fontSize = 12.sp
-                                    )
-                                }
                             }
-                            if (idx < page.items.lastIndex) {
-                                IosHairline(modifier = Modifier.padding(start = 16.dp))
-                            }
+                        }
+                        if (idx < page.items.lastIndex) {
+                            IosHairline(modifier = Modifier.padding(start = 16.dp))
                         }
                     }
                 }
@@ -602,7 +602,7 @@ private fun LoadingCenter() {
 
 @Composable
 private fun EmptyCard(message: String) {
-    IosGroupedCard {
+    IosGroupedCard(Modifier.padding(top = 12.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()

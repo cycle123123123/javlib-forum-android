@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,6 +43,7 @@ import com.javlib.forum.data.model.PrivateMessage
 import com.javlib.forum.data.model.PrivateMessageDetail
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
+import com.javlib.forum.ui.theme.IosGroupedRow
 import com.javlib.forum.ui.theme.IosHairline
 import com.javlib.forum.ui.theme.IosSegmentedControl
 import com.javlib.forum.ui.viewmodel.PmListErrorKind
@@ -97,6 +99,15 @@ fun PmScreen(
     val subject = state.pmSubjectDraft
     val body = state.pmBodyDraft
     val isSending = state.isSendingPmCompose
+    val rowKeys = remember(state.pmOutbox, state.pmList) {
+        // Rows without a server ID can share the same sender and timestamp.
+        val occurrences = mutableMapOf<String, Int>()
+        state.pmList.map { pm ->
+            val occurrence = occurrences.getOrDefault(pm.id, 0)
+            occurrences[pm.id] = occurrence + 1
+            "${state.pmOutbox}:$occurrence:${pm.id}"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -147,7 +158,7 @@ fun PmScreen(
                 .fillMaxWidth()
                 .weight(1f),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(if (state.pmComposeOpen) 12.dp else 0.dp)
         ) {
             if (state.pmComposeOpen) {
                 if (isSending) {
@@ -282,13 +293,19 @@ fun PmScreen(
             } else {
                 if (state.isLoadingPm) {
                     item {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 40.dp),
-                            contentAlignment = Alignment.Center
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             CircularProgressIndicator(color = IosColors.Blue, strokeWidth = 2.5.dp)
+                            Text(
+                                if (state.pmOutbox) "正在加载寄件夹…" else "正在加载收件夹…",
+                                color = IosColors.SecondaryLabel,
+                                fontSize = 14.sp
+                            )
                         }
                     }
                 } else if (state.pmError != null) {
@@ -334,58 +351,56 @@ fun PmScreen(
                         }
                     }
                 } else {
-                    item {
-                        IosGroupedCard {
-                            state.pmList.forEachIndexed { idx, pm ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onOpenPmDetail(pm) }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    itemsIndexed(state.pmList, key = { index, _ -> rowKeys[index] }) { idx, pm ->
+                        IosGroupedRow(idx == 0, idx == state.pmList.lastIndex) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenPmDetail(pm) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            if (pm.unread) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(IosColors.Blue)
-                                                )
-                                            }
-                                            Text(
-                                                text = pm.senderOrRecipient,
-                                                color = IosColors.Label,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                        if (pm.unread) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(IosColors.Blue)
                                             )
                                         }
                                         Text(
-                                            text = "${pm.date} ›",
-                                            color = IosColors.Muted,
-                                            fontSize = 12.sp
+                                            text = pm.senderOrRecipient,
+                                            color = IosColors.Label,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                     Text(
-                                        text = pm.subject,
-                                        color = if (pm.unread) IosColors.Label else IosColors.Muted,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (pm.unread) FontWeight.Medium else FontWeight.Normal,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "${pm.date} ›",
+                                        color = IosColors.Muted,
+                                        fontSize = 12.sp
                                     )
                                 }
-                                if (idx < state.pmList.lastIndex) {
-                                    IosHairline(modifier = Modifier.padding(start = 16.dp))
-                                }
+                                Text(
+                                    text = pm.subject,
+                                    color = if (pm.unread) IosColors.Label else IosColors.Muted,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (pm.unread) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (idx < state.pmList.lastIndex) {
+                                IosHairline(modifier = Modifier.padding(start = 16.dp))
                             }
                         }
                     }

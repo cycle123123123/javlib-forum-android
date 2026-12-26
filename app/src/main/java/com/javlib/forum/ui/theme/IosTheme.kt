@@ -180,6 +180,24 @@ fun IosGroupedCard(
 }
 
 @Composable
+fun IosGroupedRow(
+    first: Boolean,
+    last: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val top = if (first) 16.dp else 0.dp
+    val bottom = if (last) 16.dp else 0.dp
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(top, top, bottom, bottom),
+        color = IosColors.Surface
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
 fun IosHairline(modifier: Modifier = Modifier) {
     HorizontalDivider(
         modifier = modifier,

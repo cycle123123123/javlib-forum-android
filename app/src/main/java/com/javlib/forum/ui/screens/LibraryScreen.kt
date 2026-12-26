@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.javlib.forum.data.model.SavedTopicRecord
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
+import com.javlib.forum.ui.theme.IosGroupedRow
 import com.javlib.forum.ui.theme.IosHairline
 import com.javlib.forum.ui.theme.IosSegmentedControl
 import java.text.SimpleDateFormat
@@ -112,7 +114,7 @@ fun LibraryScreen(
                 .fillMaxWidth()
                 .weight(1f),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.Top
         ) {
             if (activeList.isEmpty()) {
                 item {
@@ -143,18 +145,16 @@ fun LibraryScreen(
                     }
                 }
             } else {
-                item {
-                    IosGroupedCard {
-                        activeList.forEachIndexed { idx, rec ->
-                            SavedRecordRow(
-                                record = rec,
-                                showRemoveBookmark = segmentIndex == 0,
-                                onClick = { onOpenRecord(rec) },
-                                onRemoveBookmark = { onRemoveBookmark(rec.topicId) }
-                            )
-                            if (idx < activeList.lastIndex) {
-                                IosHairline(modifier = Modifier.padding(start = 16.dp))
-                            }
+                itemsIndexed(activeList, key = { _, rec -> rec.topicId }) { idx, rec ->
+                    IosGroupedRow(idx == 0, idx == activeList.lastIndex) {
+                        SavedRecordRow(
+                            record = rec,
+                            showRemoveBookmark = segmentIndex == 0,
+                            onClick = { onOpenRecord(rec) },
+                            onRemoveBookmark = { onRemoveBookmark(rec.topicId) }
+                        )
+                        if (idx < activeList.lastIndex) {
+                            IosHairline(modifier = Modifier.padding(start = 16.dp))
                         }
                     }
                 }
