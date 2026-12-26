@@ -59,6 +59,44 @@ class PmCoordinatorTest {
     )
 
     @Test
+    fun `new identity clears open detail and blocks stale delete`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var deleteCalls = 0
+            var session = 1L
+            val message = pm("old1", unread = true)
+            val coordinator = PmCoordinator(
+                scope = scope,
+                fetchMessages = { if (session == 1L) listOf(message) else emptyList() },
+                fetchDetail = { _, _ -> detail("old1", isOutbox = false) },
+                deleteMessage = { _, _ -> deleteCalls++; emptyList() },
+                sendMessage = { _, _, _ -> },
+                onCloudflare = {},
+                onLoginRequired = {},
+                onSnack = {},
+                getSessionGeneration = { session }
+            )
+            coordinator.loadPrivateMessages()
+            coordinator.openPmDetail(message)
+            val staleDetail = checkNotNull(coordinator.uiState.value.openPmDetail)
+            coordinator.openPmCompose("old-user")
+            coordinator.updatePmBodyDraft("private draft")
+
+            session++
+            coordinator.cancelPendingRequestsForSessionChange(clearDrafts = true)
+            coordinator.loadPrivateMessages()
+            coordinator.deletePmDetail(staleDetail)
+
+            assertTrue(coordinator.uiState.value.pmList.isEmpty())
+            assertNull(coordinator.uiState.value.openPmDetail)
+            assertEquals("", coordinator.uiState.value.pmBodyDraft)
+            assertEquals(0, deleteCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `deletePmDetail stale success after switching box does not overwrite newer box, list, detail, or unread`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {

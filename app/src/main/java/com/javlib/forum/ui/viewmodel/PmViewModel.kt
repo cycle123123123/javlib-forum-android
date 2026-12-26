@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.javlib.forum.JavLibApplication
 import com.javlib.forum.data.model.PrivateMessage
 import com.javlib.forum.data.model.PrivateMessageDetail
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,9 +47,15 @@ class PmViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val appStateStore = app.appStateStore
 
+    private fun accountKey(): Pair<String, String?> = appStateStore.state.value.let { state ->
+        state.mirrorHost.lowercase() to state.userProfile.username.lowercase().takeIf { state.userProfile.loggedIn }
+    }
+
+    private var draftOwner = accountKey()
+
     private val coordinator = PmCoordinator(
         scope = viewModelScope,
-        fetchMessages = repository::fetchPrivateMessages,
+        fetchMessages = appStateStore::fetchPrivateMessages,
         fetchDetail = repository::fetchPmDetail,
         deleteMessage = repository::deletePrivateMessage,
         sendMessage = repository::sendPrivateMessage,
@@ -67,8 +74,20 @@ class PmViewModel(application: Application) : AndroidViewModel(application) {
     fun loadPrivateMessages(outbox: Boolean = uiState.value.pmOutbox) =
         coordinator.loadPrivateMessages(outbox)
 
-    fun cancelPendingRequestsForSessionChange() =
-        coordinator.cancelPendingRequestsForSessionChange()
+    init {
+        viewModelScope.launch {
+            appStateStore.state.collect {
+                if (draftOwner != accountKey()) cancelPendingRequestsForSessionChange()
+            }
+        }
+    }
+
+    fun cancelPendingRequestsForSessionChange() {
+        val owner = accountKey()
+        val ownerChanged = draftOwner != owner
+        draftOwner = owner
+        coordinator.cancelPendingRequestsForSessionChange(clearDrafts = ownerChanged)
+    }
 
     fun openPmCompose(recipient: String = "") = coordinator.openPmCompose(recipient)
 
@@ -98,11 +117,17 @@ class PmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closePmDetail() = coordinator.closePmDetail()
 
-    fun deletePmDetail(detail: PrivateMessageDetail) = coordinator.deletePmDetail(detail)
+    fun deletePmDetail(detail: PrivateMessageDetail) {
+        if (draftOwner == accountKey()) coordinator.deletePmDetail(detail)
+    }
 
-    fun sendPmFromModal() = coordinator.sendPmFromModal()
+    fun sendPmFromModal() {
+        if (draftOwner == accountKey()) coordinator.sendPmFromModal()
+    }
 
-    fun sendPrivateMessage() = coordinator.sendPrivateMessage()
+    fun sendPrivateMessage() {
+        if (draftOwner == accountKey()) coordinator.sendPrivateMessage()
+    }
 }
 
 internal class PmCoordinator(
@@ -145,10 +170,15 @@ internal class PmCoordinator(
         getSessionGeneration = getSessionGeneration
     )
 
-    fun cancelPendingRequestsForSessionChange() {
+    fun cancelPendingRequestsForSessionChange(clearDrafts: Boolean = false) {
         val (oldPmJob, oldDetailJob) = mailbox.detachPendingRequestsForSessionChange()
         composer.invalidateForSessionChange { state ->
-            state.copy(
+            if (clearDrafts) PmUiState()
+            else state.copy(
+                pmList = emptyList(),
+                openPmDetail = null,
+                pmError = null,
+                pmErrorKind = null,
                 isLoadingPm = false,
                 isLoadingPmDetail = false
             )

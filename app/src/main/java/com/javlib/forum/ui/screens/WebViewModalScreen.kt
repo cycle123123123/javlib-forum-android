@@ -393,11 +393,9 @@ fun WebViewModalScreen(
                                             if (!isCf && !autoClosed) {
                                                 if (task.autoCloseOnLogin && isLoggedIn) {
                                                     autoClosed = true
-                                                    syncMirrorCookiesIfNeeded(loadedUrl, view.settings.userAgentString)
                                                     onClose("登录成功，已自动同步会话", capturedHtml, loadedUrl)
                                                 } else if (task.autoCloseOnCloudflarePass && hasPage) {
                                                     autoClosed = true
-                                                    syncMirrorCookiesIfNeeded(loadedUrl, view.settings.userAgentString)
                                                     onClose("安全验证已通过，Cookie 已同步", capturedHtml, loadedUrl)
                                                 }
                                             }

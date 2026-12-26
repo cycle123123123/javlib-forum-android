@@ -14,10 +14,11 @@ import com.javlib.forum.data.network.normalizeMirrorHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -49,7 +51,8 @@ data class WebViewTask(
 data class SessionRefreshEvent(
     val refreshFeedOrTopic: Boolean,
     val refreshAccount: Boolean,
-    val refreshPm: Boolean
+    val refreshPm: Boolean,
+    val siteChanged: Boolean = false
 )
 
 enum class AccountAuthState {
@@ -93,8 +96,7 @@ class AppStateStore(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val persistDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val localRecords = LocalForumRecords(sessionStore, scope)
 
     private val _state = MutableStateFlow(
         AppSessionState(
@@ -107,9 +109,9 @@ class AppStateStore(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .toSet(),
-            bookmarks = sessionStore.loadBookmarks(),
-            history = sessionStore.loadHistory(),
-            searchHistory = sessionStore.loadSearchHistory(),
+            bookmarks = localRecords.loadBookmarks(),
+            history = localRecords.loadHistory(),
+            searchHistory = localRecords.loadSearchHistory(),
             accountAuthState = AccountAuthState.CONFIRMING
         )
     )
@@ -123,7 +125,7 @@ class AppStateStore(
         scope = scope,
         stateFlow = _state,
         fetchAccountProfile = { repository.fetchAccountProfile() },
-        fetchInboxMessages = { repository.fetchPrivateMessages(outbox = false) },
+        fetchInboxMessages = { fetchPrivateMessages(outbox = false) },
         onLogDebug = { msg -> Log.d("JavLibForum", msg) },
         onLogWarn = { msg, err -> if (err != null) Log.w("JavLibForum", msg, err) else Log.w("JavLibForum", msg) },
         onFetchedAccountIdentityChanged = {
@@ -136,6 +138,29 @@ class AppStateStore(
     private val bookmarkCheckGeneration = AtomicLong(0L)
 
     fun currentSessionGeneration(): Long = accountCoordinator.currentSessionGeneration()
+
+    private val inboxLock = Any()
+    private var inboxRequest: Pair<Long, Deferred<List<PrivateMessage>>>? = null
+
+    suspend fun fetchPrivateMessages(outbox: Boolean): List<PrivateMessage> {
+        if (outbox) return repository.fetchPrivateMessages(outbox = true)
+        val request = synchronized(inboxLock) {
+            val session = currentSessionGeneration()
+            inboxRequest?.takeIf { (owner, job) -> owner == session && !job.isCompleted }?.second
+                ?: scope.async(start = CoroutineStart.LAZY) {
+                    if (currentSessionGeneration() != session) throw CancellationException("私信会话已变化")
+                    repository.fetchPrivateMessages(outbox = false)
+                }.also { job ->
+                    inboxRequest = session to job
+                    job.invokeOnCompletion {
+                        synchronized(inboxLock) {
+                            if (inboxRequest?.second === job) inboxRequest = null
+                        }
+                    }
+                }
+        }
+        return request.await()
+    }
 
     fun loadAccountProfile() {
         accountCoordinator.loadAccountProfile()
@@ -153,24 +178,6 @@ class AppStateStore(
         accountCoordinator.refreshUnreadPmCountSilently()
     }
 
-    private fun persistHistoryAsync(list: List<SavedTopicRecord>) {
-        scope.launch(persistDispatcher) {
-            sessionStore.saveHistory(list)
-        }
-    }
-
-    private fun persistBookmarksAsync(list: List<SavedTopicRecord>) {
-        scope.launch(persistDispatcher) {
-            sessionStore.saveBookmarks(list)
-        }
-    }
-
-    private fun persistSearchHistoryAsync(list: List<String>) {
-        scope.launch(persistDispatcher) {
-            sessionStore.saveSearchHistory(list)
-        }
-    }
-
     fun addSearchHistory(query: String) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
@@ -180,7 +187,7 @@ class AppStateStore(
             toSave = next
             s.copy(searchHistory = next)
         }
-        toSave?.let(::persistSearchHistoryAsync)
+        toSave?.let(localRecords::saveSearchHistory)
     }
 
     fun removeSearchHistoryItem(query: String) {
@@ -190,11 +197,11 @@ class AppStateStore(
             toSave = next
             s.copy(searchHistory = next)
         }
-        toSave?.let(::persistSearchHistoryAsync)
+        toSave?.let(localRecords::saveSearchHistory)
     }
 
     fun clearSearchHistory() {
-        persistSearchHistoryAsync(emptyList())
+        localRecords.saveSearchHistory(emptyList())
         _state.update { it.copy(searchHistory = emptyList()) }
     }
 
@@ -254,8 +261,8 @@ class AppStateStore(
 
             s.copy(history = nextHistory, bookmarks = nextBookmarks)
         }
-        historyToSave?.let(::persistHistoryAsync)
-        bookmarksToSave?.let(::persistBookmarksAsync)
+        historyToSave?.let(localRecords::saveHistory)
+        bookmarksToSave?.let(localRecords::saveBookmarks)
     }
 
     fun toggleBookmark(detail: TopicDetailPage) {
@@ -284,7 +291,7 @@ class AppStateStore(
                 hasUpdate = false
             )
             val updated = listOf(rec) + currentState.bookmarks.filterNot { it.topicId == detail.topicId }
-            persistBookmarksAsync(updated)
+            localRecords.saveBookmarks(updated)
             _state.update { it.copy(bookmarks = updated, snackMessage = "已收藏该主题") }
         }
     }
@@ -304,7 +311,7 @@ class AppStateStore(
                     repository.fetchTopicDetail(rec.topicId, rec.boardId, targetPage)
                 },
                 onCloudflare = ::openCloudflareWebView,
-                onPersist = ::persistBookmarksAsync,
+                onPersist = localRecords::saveBookmarks,
                 delayMs = 250L
             )
         }
@@ -312,12 +319,12 @@ class AppStateStore(
 
     fun removeBookmark(topicId: Int) {
         val updated = _state.value.bookmarks.filterNot { it.topicId == topicId }
-        persistBookmarksAsync(updated)
+        localRecords.saveBookmarks(updated)
         _state.update { it.copy(bookmarks = updated, snackMessage = "已取消收藏") }
     }
 
     fun clearHistory() {
-        persistHistoryAsync(emptyList())
+        localRecords.saveHistory(emptyList())
         _state.update { it.copy(history = emptyList(), snackMessage = "已清空看帖足迹") }
     }
 
@@ -355,7 +362,7 @@ class AppStateStore(
             )
         }
         _refreshEvents.tryEmit(
-            SessionRefreshEvent(refreshFeedOrTopic = true, refreshAccount = false, refreshPm = true)
+            SessionRefreshEvent(refreshFeedOrTopic = true, refreshAccount = false, refreshPm = true, siteChanged = true)
         )
     }
 
@@ -371,7 +378,7 @@ class AppStateStore(
         }
         loadAccountProfile()
         _refreshEvents.tryEmit(
-            SessionRefreshEvent(refreshFeedOrTopic = true, refreshAccount = false, refreshPm = true)
+            SessionRefreshEvent(refreshFeedOrTopic = true, refreshAccount = false, refreshPm = true, siteChanged = true)
         )
     }
 
@@ -429,6 +436,33 @@ class AppStateStore(
         capturedAccountHtml: String? = null,
         finalUrl: String? = null
     ) {
+        val task = _state.value.webViewTask ?: return
+        if (capturedAccountHtml == null) {
+            finishWebViewTask(message, finalUrl, null)
+            return
+        }
+        val mirror = sessionStore.mirrorHost
+        val generation = currentSessionGeneration()
+        scope.launch {
+            val profile = withContext(Dispatchers.Default) {
+                try {
+                    parseCapturedAccountProfile(capturedAccountHtml, finalUrl ?: task.url, mirror)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // Fall back to the usual account refresh.
+                }
+            }
+            if (_state.value.webViewTask !== task) return@launch
+            if (currentSessionGeneration() != generation || sessionStore.mirrorHost != mirror) {
+                _state.update { if (it.webViewTask === task) it.copy(webViewTask = null) else it }
+                return@launch
+            }
+            finishWebViewTask(message, finalUrl, profile)
+        }
+    }
+
+    private fun finishWebViewTask(message: String?, finalUrl: String?, immediateProfile: UserProfile?) {
         val task = _state.value.webViewTask
         val currentMirror = sessionStore.mirrorHost
         val isMirrorTask = task != null && (
@@ -444,10 +478,6 @@ class AppStateStore(
                 ?: sessionStore.baseLangUrl
             sessionStore.syncFromWebView(syncUrl)
             repository.onMirrorOrSessionChanged()
-        }
-
-        val immediateProfile = capturedAccountHtml?.let { html ->
-            parseCapturedAccountProfile(html, finalUrl ?: task?.url.orEmpty(), currentMirror)
         }
 
         val isAccountAuthTask = task != null && (
@@ -521,8 +551,9 @@ internal fun isAccountAuthMirrorUrl(url: String, mirrorHost: String): Boolean {
 
 internal fun parseCapturedAccountProfile(html: String, url: String, mirrorHost: String): UserProfile? {
     if (!ImageRequestPolicy.isMirrorHost(url, mirrorHost)) return null
-    if (Jsoup.parse(html).selectFirst("#userinfo td") == null) return null
-    return ForumParser.parseAccountProfile(html, url).takeIf { it.loggedIn }
+    val doc = Jsoup.parse(html)
+    if (doc.selectFirst("#userinfo td") == null) return null
+    return ForumParser.parseAccountProfile(doc, url).takeIf { it.loggedIn }
 }
 
 internal fun classifyAccountFailure(error: Throwable): AccountFailureKind {
@@ -641,7 +672,9 @@ internal class AccountSessionCoordinator(
                     accountAuthState = AccountAuthState.CONFIRMING,
                     accountFailureKind = null,
                     isLoadingAccount = true,
-                    unreadPmCount = 0
+                    unreadPmCount = 0,
+                    followedAuthors = emptySet(),
+                    blockedAuthors = emptySet()
                 )
             }
         }
@@ -708,7 +741,9 @@ internal class AccountSessionCoordinator(
                                 accountAuthState = if (profile.loggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.LOGGED_OUT,
                                 accountFailureKind = null,
                                 isLoadingAccount = false,
-                                unreadPmCount = if (clearUnread) 0 else s.unreadPmCount
+                                unreadPmCount = if (clearUnread) 0 else s.unreadPmCount,
+                                followedAuthors = if (identityChanged) emptySet() else s.followedAuthors,
+                                blockedAuthors = if (identityChanged) emptySet() else s.blockedAuthors
                             )
                         }
                     }
@@ -797,13 +832,16 @@ internal class AccountSessionCoordinator(
             accountJob = null
             unreadPmJob = null
             stateFlow.update { s ->
-                val clearUnread = clearUnreadBadge || hasAccountIdentityChanged(s.userProfile, profile)
+                val identityChanged = hasAccountIdentityChanged(s.userProfile, profile)
+                val clearUnread = clearUnreadBadge || identityChanged
                 updateState(s).copy(
                     userProfile = profile,
                     accountAuthState = if (profile.loggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.LOGGED_OUT,
                     accountFailureKind = null,
                     isLoadingAccount = false,
-                    unreadPmCount = if (clearUnread) 0 else s.unreadPmCount
+                    unreadPmCount = if (clearUnread) 0 else s.unreadPmCount,
+                    followedAuthors = if (identityChanged) emptySet() else s.followedAuthors,
+                    blockedAuthors = if (identityChanged) emptySet() else s.blockedAuthors
                 )
             }
         }
@@ -883,175 +921,5 @@ internal class AccountSessionCoordinator(
         if (shouldCancelNew) {
             job.cancel()
         }
-    }
-}
-
-internal data class BookmarkCheckResultEntry(
-    val snapshot: SavedTopicRecord,
-    val latestTotalPages: Int,
-    val latestPostCount: Int,
-    val hasNew: Boolean
-)
-
-internal data class BookmarkMergeResult(
-    val bookmarks: List<SavedTopicRecord>,
-    val foundUpdates: Int,
-    val skippedStaleCount: Int
-)
-
-internal fun mergeBookmarkCheckResults(
-    currentBookmarks: List<SavedTopicRecord>,
-    resultsByTopicId: Map<Int, BookmarkCheckResultEntry>
-): BookmarkMergeResult {
-    var mergedNewCount = 0
-    var skippedStaleCount = 0
-    val merged = currentBookmarks.map { item ->
-        val entry = resultsByTopicId[item.topicId]
-        if (entry != null) {
-            if (item == entry.snapshot) {
-                if (entry.hasNew) mergedNewCount++
-                item.copy(
-                    latestTotalPages = entry.latestTotalPages,
-                    latestPostCount = entry.latestPostCount,
-                    hasUpdate = entry.hasNew || item.hasUpdate
-                )
-            } else {
-                skippedStaleCount++
-                item
-            }
-        } else {
-            item
-        }
-    }
-    return BookmarkMergeResult(
-        bookmarks = merged,
-        foundUpdates = mergedNewCount,
-        skippedStaleCount = skippedStaleCount
-    )
-}
-
-internal fun formatBookmarkCheckSummary(
-    foundUpdates: Int,
-    successCount: Int,
-    failureCount: Int,
-    limitedToFirst15: Boolean,
-    skippedStaleCount: Int = 0
-): String {
-    if (successCount == 0 && failureCount > 0) {
-        return if (limitedToFirst15) {
-            "检查失败：$failureCount 篇收藏贴请求失败（仅检查前 15 篇）"
-        } else {
-            "检查失败：$failureCount 篇收藏贴请求失败"
-        }
-    }
-    val hasPartialOrSkipped = limitedToFirst15 || failureCount > 0 || skippedStaleCount > 0
-    val base = when {
-        foundUpdates > 0 -> "检查完成：发现 $foundUpdates 篇收藏贴有新回复"
-        hasPartialOrSkipped -> "检查完成：未发现新的收藏回复"
-        else -> "检查完成：所有收藏贴均为最新"
-    }
-    val notes = buildList {
-        if (failureCount > 0) add("成功 $successCount 篇，失败 $failureCount 篇")
-        if (skippedStaleCount > 0) add("跳过 $skippedStaleCount 篇已变更项")
-        if (limitedToFirst15) add("仅检查前 15 篇")
-    }
-    return if (notes.isEmpty()) base else "$base（${notes.joinToString("，")}）"
-}
-
-internal suspend fun runBookmarkUpdatesCheck(
-    stateFlow: MutableStateFlow<AppSessionState>,
-    generationCounter: AtomicLong,
-    fetchDetail: suspend (SavedTopicRecord, Int) -> TopicDetailPage,
-    onCloudflare: (String) -> Unit,
-    onPersist: (List<SavedTopicRecord>) -> Unit,
-    delayMs: Long = 250L
-) {
-    val gen = generationCounter.incrementAndGet()
-    val snapshotBookmarks = stateFlow.value.bookmarks
-    val targets = snapshotBookmarks.take(15)
-    val limitedToFirst15 = snapshotBookmarks.size > 15
-    if (targets.isEmpty()) return
-
-    var successCount = 0
-    var failureCount = 0
-    val resultsByTopicId = HashMap<Int, BookmarkCheckResultEntry>(targets.size)
-
-    stateFlow.update { s ->
-        if (generationCounter.get() != gen) s
-        else s.copy(isCheckingBookmarks = true, bookmarkCheckProgress = "0/${targets.size}")
-    }
-
-    try {
-        for ((idx, rec) in targets.withIndex()) {
-            if (generationCounter.get() != gen) return
-            stateFlow.update { s ->
-                if (generationCounter.get() != gen) s
-                else s.copy(bookmarkCheckProgress = "${idx + 1}/${targets.size}")
-            }
-            val targetPage = rec.lastKnownTotalPages.coerceAtLeast(rec.lastPage)
-            val detail = try {
-                fetchDetail(rec, targetPage)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (generationCounter.get() == gen) {
-                    stateFlow.update { s ->
-                        if (generationCounter.get() != gen) s
-                        else s.copy(isCheckingBookmarks = false, bookmarkCheckProgress = "")
-                    }
-                    onCloudflare(e.targetUrl)
-                }
-                return
-            } catch (_: Exception) {
-                failureCount++
-                continue
-            }
-
-            successCount++
-            val newTotalPages = detail.totalPages.coerceAtLeast(1)
-            val newPostCount = detail.posts.size
-            val hasNew = newTotalPages > rec.lastKnownTotalPages ||
-                (newTotalPages == rec.lastKnownTotalPages && rec.lastKnownPostCount > 0 && newPostCount > rec.lastKnownPostCount)
-
-            resultsByTopicId[rec.topicId] = BookmarkCheckResultEntry(
-                snapshot = rec,
-                latestTotalPages = newTotalPages,
-                latestPostCount = newPostCount,
-                hasNew = hasNew
-            )
-            if (idx < targets.lastIndex && delayMs > 0L) {
-                delay(delayMs)
-            }
-        }
-
-        var toSave: List<SavedTopicRecord>? = null
-        stateFlow.update { s ->
-            if (generationCounter.get() != gen) return@update s
-            val mergeResult = mergeBookmarkCheckResults(s.bookmarks, resultsByTopicId)
-            if (mergeResult.bookmarks != s.bookmarks) {
-                toSave = mergeResult.bookmarks
-            }
-            s.copy(
-                bookmarks = mergeResult.bookmarks,
-                isCheckingBookmarks = false,
-                bookmarkCheckProgress = "",
-                snackMessage = formatBookmarkCheckSummary(
-                    foundUpdates = mergeResult.foundUpdates,
-                    successCount = successCount,
-                    failureCount = failureCount,
-                    limitedToFirst15 = limitedToFirst15,
-                    skippedStaleCount = mergeResult.skippedStaleCount
-                )
-            )
-        }
-        if (generationCounter.get() == gen) {
-            toSave?.let(onPersist)
-        }
-    } catch (e: CancellationException) {
-        stateFlow.update { s ->
-            if (generationCounter.get() != gen) s
-            else s.copy(isCheckingBookmarks = false, bookmarkCheckProgress = "")
-        }
-        throw e
     }
 }

@@ -62,6 +62,30 @@ class BookmarkUpdateCheckTest {
     )
 
     @Test
+    fun `bookmark on earlier page uses first observed last page count for future checks`() = runBlocking {
+        val bookmark = sampleBookmark(topicId = 1, knownPages = 3, knownPosts = 0)
+        val state = MutableStateFlow(AppSessionState(bookmarks = listOf(bookmark)))
+        val generation = AtomicLong()
+        for (count in 3..4) {
+            runBookmarkUpdatesCheck(
+                stateFlow = state,
+                generationCounter = generation,
+                fetchDetail = { _, page ->
+                    assertEquals(3, page)
+                    sampleDetail(1, 3, count)
+                },
+                onCloudflare = { error("Unexpected challenge") },
+                onPersist = {},
+                delayMs = 0
+            )
+            val checked = state.value.bookmarks.single()
+            assertEquals(1, checked.lastPage)
+            assertEquals(count, checked.latestPostCount)
+            assertEquals(count == 4, checked.hasUpdate)
+        }
+    }
+
+    @Test
     fun `runBookmarkUpdatesCheck preserves concurrent reads and removals and only merges unchanged snapshots`() = runBlocking {
         val unchanged = sampleBookmark(topicId = 1, knownPages = 1, knownPosts = 5)
         val readWhileChecking = sampleBookmark(topicId = 2, knownPages = 1, knownPosts = 5)

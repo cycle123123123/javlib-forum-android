@@ -258,7 +258,11 @@ internal class PmMailboxController(
         val targetId = detail.id
         val targetOutbox = detail.isOutbox
 
+        if (uiState.value.openPmDetail !== detail || uiState.value.isLoadingPmDetail) return
         scope.launch {
+            if (!isMatchingDetail(uiState.value, originDetailGen, originSessionGen, targetId, targetOutbox) ||
+                uiState.value.isLoadingPmDetail
+            ) return@launch
             uiState.update { state ->
                 if (isMatchingDetail(state, originDetailGen, originSessionGen, targetId, targetOutbox)) {
                     state.copy(isLoadingPmDetail = true)
