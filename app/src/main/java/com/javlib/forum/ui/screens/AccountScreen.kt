@@ -592,7 +592,7 @@ private fun AccountUpdateSection(
             }
             IosHairline(modifier = Modifier.padding(start = 16.dp))
             AccountRow("GitHub 更新仓库", updateState.githubRepo) {
-                onEditGithubRepo(updateState.githubRepo)
+                if (!updateState.isDownloading && !updateState.isInstalling) onEditGithubRepo(updateState.githubRepo)
             }
         }
     }

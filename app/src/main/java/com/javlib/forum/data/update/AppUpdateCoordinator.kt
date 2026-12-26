@@ -91,9 +91,27 @@ class AppUpdateCoordinator(
     }
 
     fun updateGithubRepo(repo: String) {
-        preferences.githubRepoOverride = repo
-        val effective = preferences.effectiveGithubRepo
-        _state.update { it.copy(githubRepo = effective) }
+        val (effective, obsoleteCheck) = synchronized(lock) {
+            val current = _state.value
+            if (current.isDownloading || current.isInstalling) return
+            preferences.githubRepoOverride = repo
+            val effective = preferences.effectiveGithubRepo
+            if (effective == current.githubRepo) return
+            val obsoleteCheck = checkJob
+            checkGeneration++
+            checkJob = null
+            _state.update {
+                it.copy(
+                    githubRepo = effective,
+                    isChecking = false,
+                    availableRelease = null,
+                    showDialog = false,
+                    installError = null
+                )
+            }
+            effective to obsoleteCheck
+        }
+        obsoleteCheck?.cancel()
         showMessage("更新仓库已设为：$effective")
     }
 

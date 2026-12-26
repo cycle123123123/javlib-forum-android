@@ -79,6 +79,29 @@ class AppUpdateCoordinatorTest {
     )
 
     @Test
+    fun `repository change ignores previous check result`() = withTempFile { dest ->
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val oldResult = CompletableDeferred<ReleaseInfo>()
+            val nextRelease = release("1.3.0")
+            val coordinator = newCoordinator(scope, dest, fetchLatestRelease = { repo ->
+                if (repo == "owner/next") nextRelease
+                else kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { oldResult.await() }
+            })
+            coordinator.checkForUpdates(manual = true)
+            assertTrue(coordinator.state.value.isChecking)
+            coordinator.updateGithubRepo("owner/next")
+            coordinator.checkForUpdates(manual = true)
+            oldResult.complete(release())
+            assertEquals("owner/next", coordinator.state.value.githubRepo)
+            assertEquals(nextRelease, coordinator.state.value.availableRelease)
+            assertFalse(coordinator.state.value.isChecking)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `manual check failure shows snackbar while auto check failure stays silent`() = withTempFile { dest ->
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
