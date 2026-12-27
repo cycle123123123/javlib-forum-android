@@ -311,10 +311,6 @@ class ForumRepository(
         if (detail.title.isNotBlank()) {
             topicTitleCache.put(detail.topicId, detail.title)
         }
-        android.util.Log.d(
-            "JavLibForum",
-            "Parsed topic=$topicId posts=${detail.posts.size}, firstBlocks=${detail.posts.firstOrNull()?.blocks?.size ?: 0}, firstText=${detail.posts.firstOrNull()?.rawPlainText?.take(80)}"
-        )
         return detail
     }
 
@@ -342,7 +338,7 @@ class ForumRepository(
         }
     }
 
-    suspend fun removeFavUser(page: FavUsersPage, user: SocialUserItem): FavUsersPage {
+    suspend fun removeFavUser(user: SocialUserItem): FavUsersPage {
         // Official main.min.js endpoint: POST ../ajax/ajax_favoriteremove_user.php with u=<userId>&type=
         val resp = webEngine.fetch(
             url = sessionStore.buildUrl("../ajax/ajax_favoriteremove_user.php"),
@@ -403,17 +399,10 @@ class ForumRepository(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-        return BlacklistPage(
-            users = names.map { SocialUserItem(username = it, subtitle = "已同步黑名单") },
-            addFormAction = "../ajax/ajax_blacklist_user.php",
-            addFieldName = "u",
-            addHiddenFields = emptyMap(),
-            removeFormAction = "../ajax/ajax_blacklist_user.php",
-            removeHiddenFields = emptyMap()
-        )
+        return BlacklistPage(names.map { SocialUserItem(username = it, subtitle = "已同步黑名单") })
     }
 
-    suspend fun addBlacklistUser(page: BlacklistPage, username: String): BlacklistPage {
+    suspend fun addBlacklistUser(username: String): BlacklistPage {
         val target = username.trim()
         // Official main.min.js: POST ../ajax/ajax_blacklist_user.php with u=<userId>&type=1
         val resp = webEngine.fetch(
@@ -443,7 +432,7 @@ class ForumRepository(
         return fetchBlacklistPage()
     }
 
-    suspend fun removeBlacklistUser(page: BlacklistPage, user: SocialUserItem): BlacklistPage {
+    suspend fun removeBlacklistUser(user: SocialUserItem): BlacklistPage {
         val target = user.username.trim()
         // Official main.min.js: POST ../ajax/ajax_blacklist_user.php with u=<userId>&type=0
         val resp = webEngine.fetch(
@@ -500,13 +489,13 @@ class ForumRepository(
     }
 
     suspend fun blockUserByUsername(username: String): BlacklistPage {
-        val page = fetchBlacklistPage()
-        return addBlacklistUser(page, username)
+        fetchBlacklistPage()
+        return addBlacklistUser(username)
     }
 
     suspend fun unblockUserByUsername(username: String): BlacklistPage {
-        val page = fetchBlacklistPage()
-        return removeBlacklistUser(page, SocialUserItem(username = username.trim()))
+        fetchBlacklistPage()
+        return removeBlacklistUser(SocialUserItem(username = username.trim()))
     }
 
     suspend fun unfollowUser(username: String) {

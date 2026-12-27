@@ -316,19 +316,19 @@ class ForumParserTest {
             </div>
         """.trimIndent()
 
-        val pms = ForumParser.parsePmList(listHtml)
+        val pms = PmParser.parseList(listHtml)
         assertEquals(2, pms.size)
         assertEquals("pm_42", pms[0].id)
         assertTrue(pms[0].unread)
         assertEquals("bob_2026-03-02", pms[1].id)
         assertFalse(pms[1].unread)
 
-        val (action, fields) = ForumParser.parsePmDeleteForm(listHtml, "pm_42")
+        val (action, fields) = PmParser.parseDeleteForm(listHtml, "pm_42")
         assertEquals("pm_inbox.php?123", action)
         assertEquals("abc", fields["token"])
         assertEquals("pm_42", fields["selectedPMs[]"])
         val listWithoutAction = listHtml.replace("action=\"pm_inbox.php?123\"", "")
-        assertEquals("", ForumParser.parsePmDeleteForm(listWithoutAction, "pm_42").first)
+        assertEquals("", PmParser.parseDeleteForm(listWithoutAction, "pm_42").first)
 
         val detailHtml = """
             <div id="rightcolumn">
@@ -336,12 +336,12 @@ class ForumParserTest {
               <div class="posttext">第一行<br>第二行</div>
             </div>
         """.trimIndent()
-        val detail = ForumParser.parsePmDetail(detailHtml, pms[0], isOutbox = false)
+        val detail = PmParser.parseDetail(detailHtml, pms[0], isOutbox = false)
         assertEquals("未读消息", detail.subject)
         assertTrue(detail.body.contains("第一行"))
         assertTrue(detail.body.contains("第二行"))
 
-        val emptyFallback = ForumParser.parsePmDetail(
+        val emptyFallback = PmParser.parseDetail(
             "<html><body></body></html>",
             PrivateMessage("1", "u", "空标题", "t", false, ""),
             isOutbox = true
@@ -390,7 +390,7 @@ class ForumParserTest {
         val page = ForumParser.parseFavUsers(html)
         assertEquals(1, page.users.size)
         assertEquals("alice", page.users[0].username)
-        assertEquals("del", page.hiddenFields["mode"])
+        assertEquals("2026-01-01", page.users[0].subtitle)
     }
 
     @Test
@@ -838,14 +838,14 @@ class ForumParserTest {
             </div>
         """.trimIndent()
 
-        val outbox = ForumParser.parsePmList(outboxHtml)
+        val outbox = PmParser.parseList(outboxHtml)
         assertEquals(1, outbox.size)
         assertEquals("out_88", outbox[0].id)
         assertEquals("dave", outbox[0].senderOrRecipient)
         assertEquals("发件主题", outbox[0].subject)
         assertFalse(outbox[0].unread)
 
-        val (deleteAction, deleteFields) = ForumParser.parsePmDeleteForm(outboxHtml, "out_88")
+        val (deleteAction, deleteFields) = PmParser.parseDeleteForm(outboxHtml, "out_88")
         assertEquals("pm_outbox.php?456", deleteAction)
         assertEquals("xyz", deleteFields["csrf"])
         assertEquals("out_88", deleteFields["delete_ids[]"])
@@ -856,7 +856,7 @@ class ForumParserTest {
               <div id="pm_text">第一句<br>第二句</div>
             </div>
         """.trimIndent()
-        val detailFromPmText = ForumParser.parsePmDetail(pmTextContainerHtml, outbox[0], isOutbox = true)
+        val detailFromPmText = PmParser.parseDetail(pmTextContainerHtml, outbox[0], isOutbox = true)
         assertTrue(detailFromPmText.isOutbox)
         assertEquals("繁体标题", detailFromPmText.subject)
         assertTrue(detailFromPmText.body.contains("第一句"))
@@ -872,7 +872,7 @@ class ForumParserTest {
               </table>
             </div>
         """.trimIndent()
-        val detailFromTable = ForumParser.parsePmDetail(tableFallbackHtml, outbox[0], isOutbox = true)
+        val detailFromTable = PmParser.parseDetail(tableFallbackHtml, outbox[0], isOutbox = true)
         assertEquals("发件主题", detailFromTable.subject)
         assertEquals("表格正文内容", detailFromTable.body)
     }

@@ -166,16 +166,8 @@ class AppStateStore(
         accountCoordinator.loadAccountProfile()
     }
 
-    fun setUnreadPmCount(count: Int) {
-        accountCoordinator.setUnreadPmCount(count)
-    }
-
     fun setUnreadPmCount(count: Int, expectedSessionGeneration: Long) {
         accountCoordinator.setUnreadPmCount(count, expectedSessionGeneration)
-    }
-
-    fun refreshUnreadPmCountSilently() {
-        accountCoordinator.refreshUnreadPmCountSilently()
     }
 
     fun addSearchHistory(query: String) {
@@ -473,10 +465,7 @@ class AppStateStore(
                 (!finalUrl.isNullOrBlank() && ImageRequestPolicy.isMirrorHost(finalUrl, currentMirror))
             )
         if (isMirrorTask) {
-            val syncUrl = finalUrl?.takeIf { ImageRequestPolicy.isMirrorHost(it, currentMirror) }
-                ?: task?.url?.takeIf { ImageRequestPolicy.isMirrorHost(it, currentMirror) }
-                ?: sessionStore.baseLangUrl
-            sessionStore.syncFromWebView(syncUrl)
+            sessionStore.syncFromWebView()
             repository.onMirrorOrSessionChanged()
         }
 
@@ -855,7 +844,7 @@ internal class AccountSessionCoordinator(
         return nextSessionGen
     }
 
-    fun setUnreadPmCount(count: Int, expectedSessionGen: Long = sessionGeneration.get()) {
+    fun setUnreadPmCount(count: Int, expectedSessionGen: Long) {
         val oldUnreadJob: Job?
         synchronized(lock) {
             if (sessionGeneration.get() != expectedSessionGen) return

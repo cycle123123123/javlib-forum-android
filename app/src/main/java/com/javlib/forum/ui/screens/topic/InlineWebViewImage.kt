@@ -1,10 +1,6 @@
 package com.javlib.forum.ui.screens.topic
 
 import android.annotation.SuppressLint
-import android.graphics.Bitmap
-import android.net.Uri
-import android.os.SystemClock
-import android.util.Log
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -14,10 +10,8 @@ import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import com.javlib.forum.BuildConfig
 import com.javlib.forum.JavLibApplication
 import com.javlib.forum.data.network.ImageRequestPolicy
-import java.security.MessageDigest
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -56,34 +50,6 @@ internal fun InlineWebViewImage(
                     ImageRequestPolicy.externalBrowserUserAgent(sessionStore.userAgent)
                 }
                 webViewClient = object : WebViewClient() {
-                    private val wvId = Integer.toHexString(System.identityHashCode(this@apply))
-                    private var pageStartMs = 0L
-
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        if (BuildConfig.DEBUG) {
-                            pageStartMs = SystemClock.elapsedRealtime()
-                            val safeUrl = url.orEmpty()
-                            val host = runCatching { Uri.parse(safeUrl).host }.getOrNull().orEmpty().ifBlank { "unknown" }
-                            val digest = shortUrlDigest(safeUrl)
-                            Log.d("JavLibForum", "WebView pageStart id=$wvId host=$host urlId=$digest")
-                        }
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        if (BuildConfig.DEBUG) {
-                            val elapsedMs = if (pageStartMs > 0L) SystemClock.elapsedRealtime() - pageStartMs else -1L
-                            val safeUrl = url.orEmpty()
-                            val host = runCatching { Uri.parse(safeUrl).host }.getOrNull().orEmpty().ifBlank { "unknown" }
-                            val digest = shortUrlDigest(safeUrl)
-                            Log.d(
-                                "JavLibForum",
-                                "WebView pageFinish(not_first_frame) id=$wvId host=$host urlId=$digest elapsedMs=$elapsedMs"
-                            )
-                        }
-                    }
-
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
@@ -125,9 +91,4 @@ internal fun InlineWebViewImage(
             }
         }
     )
-}
-
-private fun shortUrlDigest(url: String): String {
-    val bytes = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
-    return bytes.take(5).joinToString("") { "%02x".format(it) }
 }

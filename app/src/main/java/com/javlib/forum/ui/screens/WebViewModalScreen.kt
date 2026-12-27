@@ -77,7 +77,7 @@ fun WebViewModalScreen(
 
     fun syncMirrorCookiesIfNeeded(url: String, runtimeUa: String? = null) {
         if (ImageRequestPolicy.isMirrorHost(url, sessionStore.mirrorHost)) {
-            sessionStore.syncFromWebView(url, runtimeUa)
+            sessionStore.syncFromWebView(runtimeUa)
         }
     }
 

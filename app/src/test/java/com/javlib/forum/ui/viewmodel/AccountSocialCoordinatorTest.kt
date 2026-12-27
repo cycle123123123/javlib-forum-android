@@ -27,11 +27,7 @@ class AccountSocialCoordinatorTest {
 
     private fun user(name: String) = SocialUserItem(username = name, subtitle = "sub_$name")
 
-    private fun favPage(vararg names: String) = FavUsersPage(
-        users = names.map(::user),
-        removeFormAction = "remove",
-        hiddenFields = emptyMap()
-    )
+    private fun favPage(vararg names: String) = FavUsersPage(names.map(::user))
 
     private fun sigPage(text: String) = SignaturePage(
         currentSignature = text,
@@ -41,14 +37,7 @@ class AccountSocialCoordinatorTest {
         maxLength = 500
     )
 
-    private fun blPage(vararg names: String) = BlacklistPage(
-        users = names.map(::user),
-        addFormAction = "add",
-        addFieldName = "u",
-        addHiddenFields = emptyMap(),
-        removeFormAction = "remove",
-        removeHiddenFields = emptyMap()
-    )
+    private fun blPage(vararg names: String) = BlacklistPage(names.map(::user))
 
     private fun commentedPage(page: Int, vararg titles: String) = CommentedListPage(
         items = titles.mapIndexed { idx, t ->
@@ -62,21 +51,15 @@ class AccountSocialCoordinatorTest {
     private class Harness(
         val scope: CoroutineScope,
         var sessionGen: Long = 1L,
-        var fetchFavImpl: suspend () -> FavUsersPage = { FavUsersPage(emptyList(), "", emptyMap()) },
-        var removeFavImpl: suspend (FavUsersPage, SocialUserItem) -> FavUsersPage = { page, u ->
-            page.copy(users = page.users.filterNot { it.username.equals(u.username, ignoreCase = true) })
-        },
+        var fetchFavImpl: suspend () -> FavUsersPage = { FavUsersPage(emptyList()) },
+        var removeFavImpl: suspend (SocialUserItem) -> FavUsersPage = { error("Unexpected write") },
         var fetchSigImpl: suspend () -> SignaturePage = { SignaturePage("", "sig", "signature", emptyMap()) },
         var saveSigImpl: suspend (SignaturePage, String) -> SignaturePage = { page, text ->
             page.copy(currentSignature = text)
         },
-        var fetchBlImpl: suspend () -> BlacklistPage = { BlacklistPage(emptyList(), "", "u", emptyMap(), "", emptyMap()) },
-        var addBlImpl: suspend (BlacklistPage, String) -> BlacklistPage = { page, u ->
-            page.copy(users = page.users + SocialUserItem(u, "已同步黑名单"))
-        },
-        var removeBlImpl: suspend (BlacklistPage, SocialUserItem) -> BlacklistPage = { page, u ->
-            page.copy(users = page.users.filterNot { it.username.equals(u.username, ignoreCase = true) })
-        },
+        var fetchBlImpl: suspend () -> BlacklistPage = { BlacklistPage(emptyList()) },
+        var addBlImpl: suspend (String) -> BlacklistPage = { error("Unexpected write") },
+        var removeBlImpl: suspend (SocialUserItem) -> BlacklistPage = { error("Unexpected write") },
         var fetchCommentedImpl: suspend (Int) -> CommentedListPage = { p ->
             CommentedListPage(emptyList(), p, 3, p < 3)
         }
@@ -90,12 +73,12 @@ class AccountSocialCoordinatorTest {
         val coordinator = AccountSocialCoordinator(
             scope = scope,
             fetchFavUsers = { fetchFavImpl() },
-            removeFavUser = { page, u -> removeFavImpl(page, u) },
+            removeFavUserRequest = { removeFavImpl(it) },
             fetchSignaturePage = { fetchSigImpl() },
             saveSignature = { page, text -> saveSigImpl(page, text) },
             fetchBlacklistPage = { fetchBlImpl() },
-            addBlacklistUser = { page, u -> addBlImpl(page, u) },
-            removeBlacklistUser = { page, u -> removeBlImpl(page, u) },
+            addBlacklistUserRequest = { addBlImpl(it) },
+            removeBlacklistUserRequest = { removeBlImpl(it) },
             fetchCommentedList = { fetchCommentedImpl(it) },
             getSessionGeneration = { sessionGen },
             getBlockedAuthors = { blocked.toSet() },
@@ -284,7 +267,7 @@ class AccountSocialCoordinatorTest {
                     if (++fetchCalls == 1) favPage("Alice", "Bob")
                     else reopenReadGate.await()
                 },
-                removeFavImpl = { _, _ ->
+                removeFavImpl = { _ ->
                     removeCalls++
                     removeGate.await()
                 }
@@ -334,7 +317,7 @@ class AccountSocialCoordinatorTest {
                     if (++fetchCalls == 1) favPage("Alice", "Bob")
                     else favPage("Alice", "Bob", "Carol")
                 },
-                removeFavImpl = { _, _ -> removeGate.await() }
+                removeFavImpl = { _ -> removeGate.await() }
             )
             h.followed.addAll(listOf("Alice", "Bob", "Carol"))
 
@@ -462,7 +445,7 @@ class AccountSocialCoordinatorTest {
                     if (++fetchCalls == 1) blPage("Bob")
                     else loadGate.await()
                 },
-                addBlImpl = { _, _ -> addGate.await() }
+                addBlImpl = { _ -> addGate.await() }
             )
 
             h.coordinator.openSocialPage(SocialSubPage.BLACKLIST)
@@ -509,7 +492,7 @@ class AccountSocialCoordinatorTest {
                         else -> newSessionReadGate.await()
                     }
                 },
-                removeFavImpl = { _, _ -> favWriteGate.await() }
+                removeFavImpl = { _ -> favWriteGate.await() }
             )
             h.followed.addAll(listOf("Alice", "Bob"))
 
@@ -553,8 +536,17 @@ class AccountSocialCoordinatorTest {
             val h = Harness(
                 scope = scope,
                 fetchFavImpl = { favPage("Alice", "Bob") },
+                removeFavImpl = { user ->
+                    assertEquals("Alice", user.username)
+                    favPage("Bob")
+                },
                 fetchSigImpl = { sigPage("Hello") },
                 fetchBlImpl = { blPage("Spammer") },
+                addBlImpl = { username -> blPage("Spammer", username) },
+                removeBlImpl = { user ->
+                    assertEquals("Spammer", user.username)
+                    blPage("Troll")
+                },
                 fetchCommentedImpl = { commentedPage(it, "Topic P$it") }
             )
             h.followed.addAll(listOf("Alice", "Bob"))
@@ -595,7 +587,7 @@ class AccountSocialCoordinatorTest {
             // Callbacks captured from closed pages cannot start more work.
             val commentedState = h.coordinator.uiState.value
             h.fetchFavImpl = { error("closed page started a read") }
-            h.removeFavImpl = { _, _ -> error("closed page started a write") }
+            h.removeFavImpl = { _ -> error("closed page started a write") }
             h.coordinator.loadFavUsers()
             h.coordinator.removeFavUser(user("Bob"))
             assertEquals(commentedState, h.coordinator.uiState.value)
@@ -670,7 +662,7 @@ class AccountSocialCoordinatorTest {
                     if (++fetchCalls == 1) blPage("Bob")
                     else reopenReadGate.await()
                 },
-                addBlImpl = { _, _ ->
+                addBlImpl = { _ ->
                     addCalls++
                     addGate.await()
                 }
@@ -720,7 +712,7 @@ class AccountSocialCoordinatorTest {
                     if (++fetchCalls == 1) blPage("Alice", "Bob")
                     else blPage("Alice", "Bob", "Dave")
                 },
-                removeBlImpl = { _, _ -> removeGate.await() }
+                removeBlImpl = { _ -> removeGate.await() }
             )
 
             h.coordinator.openSocialPage(SocialSubPage.BLACKLIST)
@@ -751,11 +743,12 @@ class AccountSocialCoordinatorTest {
             val h = Harness(
                 scope = scope,
                 fetchFavImpl = { favPage("Alice", "Bob") },
-                removeFavImpl = { page, u ->
+                removeFavImpl = { user ->
+                    assertEquals("Alice", user.username)
                     when (++removeAttempt) {
                         1 -> cancelGate.await()
                         2 -> throw IOException("network down")
-                        else -> page.copy(users = page.users.filterNot { it.username == u.username })
+                        else -> favPage("Bob")
                     }
                 }
             )

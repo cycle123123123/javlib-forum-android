@@ -122,8 +122,8 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun followUserFromPost(username: String) = coordinator.followUserFromPost(username)
 
-    fun blockUserFromPost(username: String, onBlacklistUpdated: () -> Unit = {}) =
-        coordinator.blockUserFromPost(username, onBlacklistUpdated)
+    fun blockUserFromPost(username: String) =
+        coordinator.blockUserFromPost(username)
 }
 
 internal class TopicCoordinator(
@@ -396,61 +396,7 @@ internal class TopicCoordinator(
         jsPostId: String,
         bbcodeBody: String,
         onSuccess: () -> Unit
-    ) {
-        if (bbcodeBody.isBlank()) {
-            _uiState.update { it.copy(replyError = "回复内容不能为空") }
-            return
-        }
-        val originGen = pageGeneration.get()
-        val write = PostWrite(getSessionGeneration(), topicId, "", "submitReplyNative")
-        if (!pendingWrites.add(write)) return
-        fun isCurrent() = pageGeneration.get() == originGen && getSessionGeneration() == write.session
-        scope.launch {
-            if (!isCurrent()) return@launch
-            _uiState.update {
-                if (isCurrent()) it.copy(isSubmittingReply = true, replyError = null) else it
-            }
-            try {
-                val res = submitPublicPost(
-                    boardId,
-                    topicId,
-                    topicTitle,
-                    bbcodeBody,
-                    jsPostId,
-                    false
-                )
-                if (!isCurrent()) return@launch
-                _uiState.update {
-                    if (isCurrent()) it.copy(isSubmittingReply = false, replyError = null) else it
-                }
-                onSnack("回复已发送")
-                onSuccess()
-                openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
-            } catch (e: CancellationException) {
-                if (isCurrent()) {
-                    _uiState.update {
-                        if (isCurrent()) it.copy(isSubmittingReply = false) else it
-                    }
-                }
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isCurrent()) {
-                    _uiState.update {
-                        if (isCurrent()) it.copy(isSubmittingReply = false, replyError = "需要完成安全验证") else it
-                    }
-                    onCloudflare(e.targetUrl)
-                }
-            } catch (e: Exception) {
-                if (isCurrent()) {
-                    val msg = e.message ?: "发送回复失败"
-                    _uiState.update {
-                        if (isCurrent()) it.copy(isSubmittingReply = false, replyError = msg) else it
-                    }
-                    onSnack(msg)
-                }
-            }
-        }.invokeOnCompletion { pendingWrites.remove(write) }
-    }
+    ) = submitPostChange(topicId, boardId, topicTitle, jsPostId, bbcodeBody, isEdit = false, onSuccess = onSuccess)
 
     fun clearReplyError() {
         _uiState.update { it.copy(replyError = null) }
@@ -463,13 +409,29 @@ internal class TopicCoordinator(
         postId: String,
         bbcodeBody: String,
         onSuccess: () -> Unit
+    ) = submitPostChange(topicId, boardId, topicTitle, postId, bbcodeBody, isEdit = true, onSuccess = onSuccess)
+
+    private fun submitPostChange(
+        topicId: Int,
+        boardId: Int,
+        topicTitle: String,
+        postId: String,
+        bbcodeBody: String,
+        isEdit: Boolean,
+        onSuccess: () -> Unit
     ) {
         if (bbcodeBody.isBlank()) {
-            _uiState.update { it.copy(replyError = "内容不能为空") }
+            _uiState.update { it.copy(replyError = if (isEdit) "内容不能为空" else "回复内容不能为空") }
             return
         }
         val originGen = pageGeneration.get()
-        val write = PostWrite(getSessionGeneration(), topicId, postId.removePrefix("post_").trim(), "editPostNative")
+        val requestPostId = if (isEdit) postId.removePrefix("post_").trim() else postId
+        val write = PostWrite(
+            getSessionGeneration(),
+            topicId,
+            if (isEdit) requestPostId else "",
+            if (isEdit) "editPostNative" else "submitReplyNative"
+        )
         if (!pendingWrites.add(write)) return
         fun isCurrent() = pageGeneration.get() == originGen && getSessionGeneration() == write.session
         scope.launch {
@@ -483,14 +445,14 @@ internal class TopicCoordinator(
                     topicId,
                     topicTitle,
                     bbcodeBody,
-                    postId.removePrefix("post_").trim(),
-                    true
+                    requestPostId,
+                    isEdit
                 )
                 if (!isCurrent()) return@launch
                 _uiState.update {
                     if (isCurrent()) it.copy(isSubmittingReply = false, replyError = null) else it
                 }
-                onSnack("已保存修改")
+                onSnack(if (isEdit) "已保存修改" else "回复已发送")
                 onSuccess()
                 openTopic(res.topicId.takeIf { it > 0 } ?: topicId, boardId, res.page.takeIf { it > 0 } ?: 1)
             } catch (e: CancellationException) {
@@ -509,7 +471,7 @@ internal class TopicCoordinator(
                 }
             } catch (e: Exception) {
                 if (isCurrent()) {
-                    val msg = e.message ?: "编辑失败"
+                    val msg = e.message ?: if (isEdit) "编辑失败" else "发送回复失败"
                     _uiState.update {
                         if (isCurrent()) it.copy(isSubmittingReply = false, replyError = msg) else it
                     }
@@ -579,7 +541,7 @@ internal class TopicCoordinator(
         }
     }
 
-    fun blockUserFromPost(username: String, onBlacklistUpdated: () -> Unit = {}) {
+    fun blockUserFromPost(username: String) {
         if (username.isBlank()) return
         val session = getSessionGeneration()
         scope.launch {
@@ -589,7 +551,6 @@ internal class TopicCoordinator(
                 if (session != getSessionGeneration()) return@launch
                 onSetBlockedAuthors(blocked)
                 onSnack("已拉黑 $username，其发言已折叠")
-                onBlacklistUpdated()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {

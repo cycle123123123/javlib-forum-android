@@ -41,12 +41,12 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private val coordinator = AccountSocialCoordinator(
         scope = viewModelScope,
         fetchFavUsers = repository::fetchFavUsers,
-        removeFavUser = repository::removeFavUser,
+        removeFavUserRequest = repository::removeFavUser,
         fetchSignaturePage = repository::fetchSignaturePage,
         saveSignature = repository::saveSignature,
         fetchBlacklistPage = repository::fetchBlacklistPage,
-        addBlacklistUser = repository::addBlacklistUser,
-        removeBlacklistUser = repository::removeBlacklistUser,
+        addBlacklistUserRequest = repository::addBlacklistUser,
+        removeBlacklistUserRequest = repository::removeBlacklistUser,
         fetchCommentedList = repository::fetchCommentedList,
         getSessionGeneration = appStateStore::currentSessionGeneration,
         getBlockedAuthors = { appStateStore.state.value.blockedAuthors },
@@ -130,12 +130,12 @@ internal fun mergeBlacklistSnapshot(
 internal class AccountSocialCoordinator(
     private val scope: CoroutineScope,
     private val fetchFavUsers: suspend () -> FavUsersPage,
-    private val removeFavUser: suspend (FavUsersPage, SocialUserItem) -> FavUsersPage,
+    private val removeFavUserRequest: suspend (SocialUserItem) -> FavUsersPage,
     private val fetchSignaturePage: suspend () -> SignaturePage,
     private val saveSignature: suspend (SignaturePage, String) -> SignaturePage,
     private val fetchBlacklistPage: suspend () -> BlacklistPage,
-    private val addBlacklistUser: suspend (BlacklistPage, String) -> BlacklistPage,
-    private val removeBlacklistUser: suspend (BlacklistPage, SocialUserItem) -> BlacklistPage,
+    private val addBlacklistUserRequest: suspend (String) -> BlacklistPage,
+    private val removeBlacklistUserRequest: suspend (SocialUserItem) -> BlacklistPage,
     private val fetchCommentedList: suspend (Int) -> CommentedListPage,
     private val getSessionGeneration: () -> Long = { 0L },
     private val getBlockedAuthors: () -> Set<String> = { emptySet() },
@@ -570,22 +570,17 @@ internal class AccountSocialCoordinator(
     fun removeFavUser(user: SocialUserItem) {
         val target = user.username.trim()
         val targetKey = normalizeKey(target)
-        var current: FavUsersPage? = null
         val ctx = tryAcquireSocialWrite(
             page = SocialSubPage.FAV_USERS,
             kind = WriteKind.REMOVE_FAV_USER,
             targetKey = targetKey,
-            hasTargetData = {
-                current = _uiState.value.favUsersPage
-                current != null
-            }
+            hasTargetData = { _uiState.value.favUsersPage != null }
         ) ?: return
-        val writePage = current ?: return
         val writeStartFavCommitVersion = lastFavCommitVersion
 
         launchSocialWrite(
             ctx = ctx,
-            execute = { removeFavUser(writePage, user) },
+            execute = { removeFavUserRequest(user) },
             onSuccess = { updated ->
                 var previousFavCommitVersion = lastFavCommitVersion
                 if (getSessionGeneration() == ctx.sessionGen) {
@@ -696,7 +691,7 @@ internal class AccountSocialCoordinator(
     private fun mutateBlacklistUser(
         rawTarget: String,
         kind: WriteKind,
-        execute: suspend (BlacklistPage, String) -> BlacklistPage,
+        execute: suspend (String) -> BlacklistPage,
         onGlobalChange: (String) -> Unit,
         mergeFallback: (BlacklistPage, String, String) -> BlacklistPage,
         successSnack: String,
@@ -704,23 +699,18 @@ internal class AccountSocialCoordinator(
     ) {
         val target = rawTarget.trim()
         val targetKey = normalizeKey(target)
-        var current: BlacklistPage? = null
         val ctx = tryAcquireSocialWrite(
             page = SocialSubPage.BLACKLIST,
             kind = kind,
             targetKey = targetKey,
-            hasTargetData = {
-                current = _uiState.value.blacklistPage
-                current != null
-            }
+            hasTargetData = { _uiState.value.blacklistPage != null }
         ) ?: return
-        val writePage = current ?: return
         val globalAtStart = getBlockedAuthors()
         val writeStartCommitVersion = lastBlacklistCommitVersion
 
         launchSocialWrite(
             ctx = ctx,
-            execute = { execute(writePage, target) },
+            execute = { execute(target) },
             onSuccess = { updated ->
                 var previousBlacklistCommitVersion = lastBlacklistCommitVersion
                 var globalChanged = false
@@ -760,7 +750,7 @@ internal class AccountSocialCoordinator(
         mutateBlacklistUser(
             rawTarget = target,
             kind = WriteKind.ADD_BLACKLIST_USER,
-            execute = { page, name -> addBlacklistUser(page, name) },
+            execute = addBlacklistUserRequest,
             onGlobalChange = onAddBlockedAuthor,
             mergeFallback = { page, name, key ->
                 val exists = page.users.any { normalizeKey(it.username) == key }
@@ -781,7 +771,7 @@ internal class AccountSocialCoordinator(
         mutateBlacklistUser(
             rawTarget = user.username,
             kind = WriteKind.REMOVE_BLACKLIST_USER,
-            execute = { page, _ -> removeBlacklistUser(page, user) },
+            execute = { removeBlacklistUserRequest(user) },
             onGlobalChange = onRemoveBlockedAuthor,
             mergeFallback = { page, _, key ->
                 page.copy(users = page.users.filterNot { normalizeKey(it.username) == key })

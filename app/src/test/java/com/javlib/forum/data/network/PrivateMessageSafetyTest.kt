@@ -709,7 +709,7 @@ class PrivateMessageSafetyTest {
               <div class="posttext">第一行 $literalBackslashN $pathExample<br>第二行<BR/>第三行</div>
             </div>
         """.trimIndent()
-        val detail = ForumParser.parsePmDetail(html, fallback, isOutbox = false)
+        val detail = PmParser.parseDetail(html, fallback, isOutbox = false)
         assertEquals("第一行 $literalBackslashN $pathExample\n第二行\n第三行", detail.body)
 
         val pmTextFallback = """
@@ -719,7 +719,7 @@ class PrivateMessageSafetyTest {
         """.trimIndent()
         assertEquals(
             "字面${literalBackslashN}保留\n换行生效",
-            ForumParser.parsePmDetail(pmTextFallback, fallback, isOutbox = true).body
+            PmParser.parseDetail(pmTextFallback, fallback, isOutbox = true).body
         )
 
         val tableFallback = """
@@ -732,21 +732,21 @@ class PrivateMessageSafetyTest {
         """.trimIndent()
         assertEquals(
             "表格 $pathExample\n下一行",
-            ForumParser.parsePmDetail(tableFallback, fallback, isOutbox = true).body
+            PmParser.parseDetail(tableFallback, fallback, isOutbox = true).body
         )
     }
 
     @Test
     fun `parsePmDeleteForm requires target in same valid POST form and excludes other checkboxes`() {
         val validHtml = inboxWithMessages()
-        val (action, fields) = ForumParser.parsePmDeleteForm(validHtml, "pm_42")
+        val (action, fields) = PmParser.parseDeleteForm(validHtml, "pm_42")
         assertEquals("pm_inbox.php?123", action)
         assertEquals(mapOf("token" to "tok_1", "selectedPMs[]" to "pm_42"), fields)
         assertFalse(fields.values.contains("pm_43"))
 
         // Missing target -> no fake ID fallback
-        assertTrue(runCatching { ForumParser.parsePmDeleteForm(validHtml, "missing_99") }.exceptionOrNull() is PmParseException)
-        assertTrue(runCatching { ForumParser.parsePmDeleteForm(validHtml, "   ") }.exceptionOrNull() is PmParseException)
+        assertTrue(runCatching { PmParser.parseDeleteForm(validHtml, "missing_99") }.exceptionOrNull() is PmParseException)
+        assertTrue(runCatching { PmParser.parseDeleteForm(validHtml, "   ") }.exceptionOrNull() is PmParseException)
 
         // Synthetic fallback ID when row has no checkbox
         val noCheckboxRow = inboxWithMessages(
@@ -760,7 +760,7 @@ class PrivateMessageSafetyTest {
             """.trimIndent()
         )
         assertTrue(
-            runCatching { ForumParser.parsePmDeleteForm(noCheckboxRow, "bob_2026-03-02") }.exceptionOrNull() is PmParseException
+            runCatching { PmParser.parseDeleteForm(noCheckboxRow, "bob_2026-03-02") }.exceptionOrNull() is PmParseException
         )
 
         // Unrelated earlier POST form is ignored in favor of the actual form containing table.pmlist and target
@@ -785,7 +785,7 @@ class PrivateMessageSafetyTest {
             </form>
             """.trimIndent()
         )
-        val (realAction, realFields) = ForumParser.parsePmDeleteForm(withUnrelatedEarlierForm, "pm_42")
+        val (realAction, realFields) = PmParser.parseDeleteForm(withUnrelatedEarlierForm, "pm_42")
         assertEquals("pm_inbox.php?real", realAction)
         assertEquals(mapOf("token" to "real_tok", "selectedPMs[]" to "pm_42"), realFields)
         assertFalse(realFields.containsKey("ignored_disabled"))
@@ -809,7 +809,7 @@ class PrivateMessageSafetyTest {
             </form>
             """.trimIndent()
         )
-        assertTrue(runCatching { ForumParser.parsePmDeleteForm(sameNameDifferentForm, "pm_42") }.exceptionOrNull() is PmParseException)
+        assertTrue(runCatching { PmParser.parseDeleteForm(sameNameDifferentForm, "pm_42") }.exceptionOrNull() is PmParseException)
 
         // GET form, disabled checkbox, unnamed checkbox, HTML5 form override, and duplicate target
         val negativeForms = listOf(
@@ -863,7 +863,7 @@ class PrivateMessageSafetyTest {
             )
         )
         for ((label, html) in negativeForms) {
-            val err = runCatching { ForumParser.parsePmDeleteForm(html, "pm_42") }.exceptionOrNull()
+            val err = runCatching { PmParser.parseDeleteForm(html, "pm_42") }.exceptionOrNull()
             assertTrue("Expected PmParseException for '$label', got $err", err is PmParseException)
         }
     }

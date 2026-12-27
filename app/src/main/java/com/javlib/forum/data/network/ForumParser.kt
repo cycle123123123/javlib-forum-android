@@ -8,8 +8,6 @@ import com.javlib.forum.data.model.ForumBoard
 import com.javlib.forum.data.model.ForumPost
 import com.javlib.forum.data.model.ForumTopic
 import com.javlib.forum.data.model.PostBlock
-import com.javlib.forum.data.model.PrivateMessage
-import com.javlib.forum.data.model.PrivateMessageDetail
 import com.javlib.forum.data.model.SignaturePage
 import com.javlib.forum.data.model.SocialUserItem
 import com.javlib.forum.data.model.TopicDetailPage
@@ -563,22 +561,6 @@ object ForumParser {
         return blocks
     }
 
-    fun parsePmListResult(html: String): PmListParseResult = PmParser.parseListResult(html)
-
-    fun parsePmList(html: String): List<PrivateMessage> = PmParser.parseList(html)
-
-    internal fun hasPmTarget(html: String, pmId: String, targetUrl: String): Boolean =
-        PmParser.hasTarget(html, pmId, targetUrl)
-
-    fun parsePmDetail(
-        html: String,
-        fallback: PrivateMessage,
-        isOutbox: Boolean
-    ): PrivateMessageDetail = PmParser.parseDetail(html, fallback, isOutbox)
-
-    fun parsePmDeleteForm(html: String, pmId: String): Pair<String, Map<String, String>> =
-        PmParser.parseDeleteForm(html, pmId)
-
     fun parseAccountProfile(html: String, finalUrl: String = ""): UserProfile =
         parseAccountProfile(Jsoup.parse(html), finalUrl)
 
@@ -620,10 +602,6 @@ object ForumParser {
 
     internal fun parseFavUsers(doc: Document): FavUsersPage {
         val rightCol = doc.selectFirst("#rightcolumn") ?: doc.body()
-        val form = rightCol.selectFirst("form[method=post]") ?: rightCol.selectFirst("form")
-        val formAction = form?.attr("action")?.ifBlank { "mv_favusers.php" } ?: "mv_favusers.php"
-        val hiddenFields = extractHiddenInputs(form)
-
         val users = mutableListOf<SocialUserItem>()
         val rows = rightCol.select("table.videotextlist tr").ifEmpty { rightCol.select("table tr") }
         for (row in rows) {
@@ -640,10 +618,7 @@ object ForumParser {
             val cells = row.select("td").map { it.text().trim() }.filter { it.isNotBlank() && it != username }
             users += SocialUserItem(
                 username = username,
-                subtitle = cells.firstOrNull().orEmpty(),
-                profileUrl = userLink?.attr("href").orEmpty(),
-                checkboxName = checkbox?.attr("name").orEmpty(),
-                checkboxValue = checkbox?.attr("value").orEmpty()
+                subtitle = cells.firstOrNull().orEmpty()
             )
         }
 
@@ -652,19 +627,12 @@ object ForumParser {
             rightCol.select("a[href*=user.php?u=]").forEach { a ->
                 val name = a.text().trim()
                 if (name.isNotBlank() && users.none { it.username == name }) {
-                    users += SocialUserItem(
-                        username = name,
-                        profileUrl = a.attr("href")
-                    )
+                    users += SocialUserItem(username = name)
                 }
             }
         }
 
-        return FavUsersPage(
-            users = users,
-            removeFormAction = formAction,
-            hiddenFields = hiddenFields
-        )
+        return FavUsersPage(users)
     }
 
     fun parseSignaturePage(html: String): SignaturePage =

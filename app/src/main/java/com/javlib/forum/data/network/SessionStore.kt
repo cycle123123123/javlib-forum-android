@@ -18,6 +18,11 @@ internal fun normalizeMirrorHost(raw: String): String = raw.trim()
 class SessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("javlib_forum_prefs", Context.MODE_PRIVATE)
 
+    init {
+        // Remove the obsolete copy without touching WebView's cookie store.
+        if (prefs.contains("cached_cookies")) prefs.edit().remove("cached_cookies").apply()
+    }
+
     var mirrorHost: String
         get() = prefs.getString(KEY_MIRROR, "www.f101w.com") ?: "www.f101w.com"
         set(value) {
@@ -79,8 +84,6 @@ class SessionStore(context: Context) {
             }
         }
 
-    private var cachedCookies: Map<String, String> = loadSavedCookieMap()
-
     val baseOrigin: String
         get() = "https://$mirrorHost"
 
@@ -100,110 +103,11 @@ class SessionStore(context: Context) {
         return "$baseLangUrl${relativePath.removePrefix("./")}"
     }
 
-    /**
-     * Collects and merges cookies across full URL, www host, and apex domain
-     * from Android CookieManager, plus in-memory/persisted fallback.
-     */
-    fun getMergedCookies(url: String = baseLangUrl): Map<String, String> {
-        val merged = LinkedHashMap<String, String>()
-        merged.putAll(cachedCookies)
-
-        val cm = runCatching { CookieManager.getInstance() }.getOrNull()
-        if (cm != null) {
-            val bareHost = mirrorHost.removePrefix("www.")
-            val candidates = listOf(
-                "https://$bareHost/",
-                "https://$mirrorHost/",
-                baseLangUrl,
-                url
-            ).distinct()
-
-            for (candidate in candidates) {
-                val raw = runCatching { cm.getCookie(candidate) }.getOrNull()
-                if (!raw.isNullOrBlank()) {
-                    parseCookieHeader(raw).forEach { (k, v) -> merged[k] = v }
-                }
-            }
-        }
-        return merged
-    }
-
-    fun getCookieHeader(url: String = baseLangUrl): String? {
-        val merged = getMergedCookies(url)
-        if (merged.isEmpty()) return null
-        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
-    }
-
-    fun syncFromWebView(url: String, runtimeUa: String? = null) {
+    fun syncFromWebView(runtimeUa: String? = null) {
         if (!runtimeUa.isNullOrBlank()) {
             userAgent = runtimeUa
         }
-        flushCookies()
-        val merged = getMergedCookies(url)
-        if (merged.isNotEmpty()) {
-            cachedCookies = merged
-            saveCookieMap(merged)
-        }
-    }
-
-    fun saveSetCookie(url: String, setCookieHeader: String) {
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.setCookie(url, setCookieHeader)
-            cm.flush()
-        }
-        val firstPart = setCookieHeader.substringBefore(';').trim()
-        val eqIdx = firstPart.indexOf('=')
-        if (eqIdx > 0) {
-            val name = firstPart.substring(0, eqIdx).trim()
-            val value = firstPart.substring(eqIdx + 1).trim()
-            val updated = LinkedHashMap(cachedCookies)
-            if (value.isEmpty() || value.equals("deleted", ignoreCase = true)) {
-                updated.remove(name)
-            } else {
-                updated[name] = value
-            }
-            cachedCookies = updated
-            saveCookieMap(updated)
-        }
-    }
-
-    fun flushCookies() {
         runCatching { CookieManager.getInstance().flush() }
-    }
-
-    fun clearCookies() {
-        cachedCookies = emptyMap()
-        prefs.edit().remove(KEY_CACHED_COOKIES).apply()
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeAllCookies(null)
-            cm.flush()
-        }
-    }
-
-    private fun parseCookieHeader(header: String): Map<String, String> {
-        val map = LinkedHashMap<String, String>()
-        header.split(";").forEach { part ->
-            val trimmed = part.trim()
-            val idx = trimmed.indexOf('=')
-            if (idx > 0) {
-                val k = trimmed.substring(0, idx).trim()
-                val v = trimmed.substring(idx + 1).trim()
-                if (k.isNotEmpty()) map[k] = v
-            }
-        }
-        return map
-    }
-
-    private fun saveCookieMap(map: Map<String, String>) {
-        val serialized = map.entries.joinToString("; ") { "${it.key}=${it.value}" }
-        prefs.edit().putString(KEY_CACHED_COOKIES, serialized).apply()
-    }
-
-    private fun loadSavedCookieMap(): Map<String, String> {
-        val raw = prefs.getString(KEY_CACHED_COOKIES, null) ?: return emptyMap()
-        return parseCookieHeader(raw)
     }
 
     fun loadBookmarks(): List<SavedTopicRecord> = decodeTopicRecords(prefs.getString(KEY_BOOKMARKS, null))
@@ -297,7 +201,6 @@ class SessionStore(context: Context) {
         private const val KEY_LANG = "lang_path"
         private const val KEY_TEXT_ONLY = "text_only"
         private const val KEY_UA = "webview_ua"
-        private const val KEY_CACHED_COOKIES = "cached_cookies"
         private const val KEY_BLACKLIST_CSV = "blacklist_csv"
         private const val KEY_BOOKMARKS = "saved_bookmarks"
         private const val KEY_HISTORY = "saved_history"

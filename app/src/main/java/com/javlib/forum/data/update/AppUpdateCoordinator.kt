@@ -206,7 +206,7 @@ class AppUpdateCoordinator(
         scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val release = fetchLatestRelease(repo)
-                if (release == null) {
+                if (release == null || !isNewerVersion(release.versionName, currentVersionName)) {
                     val accepted = synchronized(lock) {
                         if (gen != checkGeneration) return@synchronized false
                         checkJob = null
@@ -220,27 +220,10 @@ class AppUpdateCoordinator(
                         true
                     }
                     if (accepted && manual) {
-                        showMessage("仓库暂未发布任何 Release 版本")
-                    }
-                    return@launch
-                }
-
-                val hasNewer = isNewerVersion(release.versionName, currentVersionName)
-                if (!hasNewer) {
-                    val accepted = synchronized(lock) {
-                        if (gen != checkGeneration) return@synchronized false
-                        checkJob = null
-                        _state.update {
-                            it.copy(
-                                isChecking = false,
-                                availableRelease = null,
-                                showDialog = false
-                            )
-                        }
-                        true
-                    }
-                    if (accepted && manual) {
-                        showMessage("当前已是最新版本 v$currentVersionName")
+                        showMessage(
+                            if (release == null) "仓库暂未发布任何 Release 版本"
+                            else "当前已是最新版本 v$currentVersionName"
+                        )
                     }
                     return@launch
                 }

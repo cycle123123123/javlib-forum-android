@@ -21,19 +21,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -486,60 +481,14 @@ fun ForumFeedScreen(
 
     val currentPageObj = state.topicListPage
     if (showJumpDialog && currentPageObj != null) {
-        AlertDialog(
-            onDismissRequest = { showJumpDialog = false },
-            containerColor = IosColors.Surface,
-            title = { Text("快速跳页", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "请输入页码（1 ~ ${currentPageObj.totalPages}）",
-                        color = IosColors.Muted,
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = jumpInput,
-                        onValueChange = { s -> jumpInput = s.filter { it.isDigit() } },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = {
-                                showJumpDialog = false
-                                onLoadPage(1)
-                            }
-                        ) {
-                            Text("首页", color = IosColors.Blue)
-                        }
-                        TextButton(
-                            onClick = {
-                                showJumpDialog = false
-                                onLoadPage(currentPageObj.totalPages)
-                            }
-                        ) {
-                            Text("直达末页 (${currentPageObj.totalPages})", color = IosColors.Blue)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = jumpInput.toIntOrNull()?.coerceIn(1, currentPageObj.totalPages) ?: currentPageObj.currentPage
-                        showJumpDialog = false
-                        onLoadPage(target)
-                    }
-                ) {
-                    Text("跳转", color = IosColors.Blue, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJumpDialog = false }) {
-                    Text("取消", color = IosColors.Muted)
-                }
-            }
+        JumpPageDialog(
+            currentPage = currentPageObj.currentPage,
+            totalPages = currentPageObj.totalPages,
+            jumpInput = jumpInput,
+            firstPageLabel = "首页",
+            onInputChange = { jumpInput = it },
+            onDismiss = { showJumpDialog = false },
+            onLoadPage = onLoadPage
         )
     }
 }

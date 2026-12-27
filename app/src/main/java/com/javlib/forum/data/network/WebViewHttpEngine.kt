@@ -447,16 +447,7 @@ class WebViewHttpEngine(
                 throw IOException("未收到服务器确认。请先查看操作结果，再决定是否重新提交", e)
             }
             if (BuildConfig.DEBUG) {
-                val titleMatch = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                    .find(res.body)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                val textPreview = res.body
-                    .replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-                    .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-                    .replace(Regex("<[^>]+>"), " ")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-                    .take(220)
-                Log.d(TAG, "Fetch done: status=${res.statusCode}, url=${res.finalUrl}, len=${res.body.length}, title=[$titleMatch], text=[$textPreview]")
+                Log.d(TAG, "Fetch done: status=${res.statusCode}, len=${res.body.length}")
             }
             res
         } finally {

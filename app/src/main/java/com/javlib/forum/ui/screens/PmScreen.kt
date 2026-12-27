@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.javlib.forum.data.model.PrivateMessage
@@ -161,135 +163,10 @@ fun PmScreen(
             verticalArrangement = Arrangement.spacedBy(if (state.pmComposeOpen) 12.dp else 0.dp)
         ) {
             if (state.pmComposeOpen) {
-                if (isSending) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(IosColors.BlueSoft)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = IosColors.Blue
-                            )
-                            Text(
-                                text = "正在发送私信，请稍候…（返回会关闭草稿，但不会中断已发出的请求）",
-                                color = IosColors.Blue,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp
-                            )
-                        }
-                    }
-                } else if (!state.pmComposeError.isNullOrBlank()) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(IosColors.RedSoft)
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Text(
-                                text = state.pmComposeError,
-                                color = IosColors.Red,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp
-                            )
-                        }
-                    }
-                }
-                item {
-                    IosGroupedCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("收件人", color = IosColors.Muted, fontSize = 14.sp)
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (recipient.isEmpty()) {
-                                    Text("输入用户名", color = IosColors.Muted, fontSize = 14.sp)
-                                }
-                                BasicTextField(
-                                    value = recipient,
-                                    onValueChange = onRecipientChange,
-                                    enabled = !isSending,
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
-                                    cursorBrush = SolidColor(IosColors.Blue),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 14.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("标题", color = IosColors.Muted, fontSize = 14.sp)
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (subject.isEmpty()) {
-                                    Text("最多 90 字", color = IosColors.Muted, fontSize = 14.sp)
-                                }
-                                BasicTextField(
-                                    value = subject,
-                                    onValueChange = { if (it.length <= 90) onSubjectChange(it) },
-                                    enabled = !isSending,
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
-                                    cursorBrush = SolidColor(IosColors.Blue),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 14.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                                .padding(14.dp)
-                        ) {
-                            if (body.isEmpty()) {
-                                Text("输入私信正文（纯文本，最多 3000 字）", color = IosColors.Muted, fontSize = 14.sp)
-                            }
-                            BasicTextField(
-                                value = body,
-                                onValueChange = { if (it.length <= 3000) onBodyChange(it) },
-                                enabled = !isSending,
-                                textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp, lineHeight = 20.sp),
-                                cursorBrush = SolidColor(IosColors.Blue),
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                }
-                item {
-                    Button(
-                        onClick = onSendPm,
-                        enabled = !isSending,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
-                    ) {
-                        Text(
-                            text = if (isSending) "发送中..." else "送出私信",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+                pmComposeItems(
+                    recipient, subject, body, isSending, state.pmComposeError, 180.dp,
+                    onRecipientChange, onSubjectChange, onBodyChange, onSendPm
+                )
             } else {
                 if (state.isLoadingPm) {
                     item {
@@ -468,135 +345,153 @@ fun PmComposeModalScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (isSending) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(IosColors.BlueSoft)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = IosColors.Blue
-                        )
-                        Text(
-                            text = "正在发送私信，请稍候…（返回会关闭草稿，但不会中断已发出的请求）",
-                            color = IosColors.Blue,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
-                    }
-                }
-            } else if (!error.isNullOrBlank()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(IosColors.RedSoft)
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = error,
-                            color = IosColors.Red,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
-                    }
-                }
+            pmComposeItems(
+                recipient, subject, body, isSending, error, 200.dp,
+                onRecipientChange, onSubjectChange, onBodyChange, onSend
+            )
+        }
+    }
+}
+
+private fun LazyListScope.pmComposeItems(
+    recipient: String,
+    subject: String,
+    body: String,
+    isSending: Boolean,
+    error: String?,
+    bodyHeight: Dp,
+    onRecipientChange: (String) -> Unit,
+    onSubjectChange: (String) -> Unit,
+    onBodyChange: (String) -> Unit,
+    onSend: () -> Unit
+) {
+    if (isSending) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(IosColors.BlueSoft)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = IosColors.Blue
+                )
+                Text(
+                    text = "正在发送私信，请稍候…（返回会关闭草稿，但不会中断已发出的请求）",
+                    color = IosColors.Blue,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
             }
-            item {
-                IosGroupedCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("收件人", color = IosColors.Muted, fontSize = 14.sp)
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (recipient.isEmpty()) {
-                                Text("输入用户名", color = IosColors.Muted, fontSize = 14.sp)
-                            }
-                            BasicTextField(
-                                value = recipient,
-                                onValueChange = onRecipientChange,
-                                enabled = !isSending,
-                                singleLine = true,
-                                textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
-                                cursorBrush = SolidColor(IosColors.Blue),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    IosHairline(modifier = Modifier.padding(start = 14.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("标题", color = IosColors.Muted, fontSize = 14.sp)
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (subject.isEmpty()) {
-                                Text("最多 90 字", color = IosColors.Muted, fontSize = 14.sp)
-                            }
-                            BasicTextField(
-                                value = subject,
-                                onValueChange = { if (it.length <= 90) onSubjectChange(it) },
-                                enabled = !isSending,
-                                singleLine = true,
-                                textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
-                                cursorBrush = SolidColor(IosColors.Blue),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    IosHairline(modifier = Modifier.padding(start = 14.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp)
-                            .padding(14.dp)
-                    ) {
-                        if (body.isEmpty()) {
-                            Text("输入私信正文（纯文本，最多 3000 字）", color = IosColors.Muted, fontSize = 14.sp)
-                        }
-                        BasicTextField(
-                            value = body,
-                            onValueChange = { if (it.length <= 3000) onBodyChange(it) },
-                            enabled = !isSending,
-                            textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp, lineHeight = 20.sp),
-                            cursorBrush = SolidColor(IosColors.Blue),
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
+        }
+    } else if (!error.isNullOrBlank()) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(IosColors.RedSoft)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = error,
+                    color = IosColors.Red,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
             }
-            item {
-                Button(
-                    onClick = onSend,
-                    enabled = !isSending,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
-                ) {
-                    Text(
-                        text = if (isSending) "发送中..." else "送出私信",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
+        }
+    }
+    item {
+        IosGroupedCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("收件人", color = IosColors.Muted, fontSize = 14.sp)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (recipient.isEmpty()) {
+                        Text("输入用户名", color = IosColors.Muted, fontSize = 14.sp)
+                    }
+                    BasicTextField(
+                        value = recipient,
+                        onValueChange = onRecipientChange,
+                        enabled = !isSending,
+                        singleLine = true,
+                        textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
+                        cursorBrush = SolidColor(IosColors.Blue),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
+            IosHairline(modifier = Modifier.padding(start = 14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("标题", color = IosColors.Muted, fontSize = 14.sp)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (subject.isEmpty()) {
+                        Text("最多 90 字", color = IosColors.Muted, fontSize = 14.sp)
+                    }
+                    BasicTextField(
+                        value = subject,
+                        onValueChange = { if (it.length <= 90) onSubjectChange(it) },
+                        enabled = !isSending,
+                        singleLine = true,
+                        textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp),
+                        cursorBrush = SolidColor(IosColors.Blue),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            IosHairline(modifier = Modifier.padding(start = 14.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(bodyHeight)
+                    .padding(14.dp)
+            ) {
+                if (body.isEmpty()) {
+                    Text("输入私信正文（纯文本，最多 3000 字）", color = IosColors.Muted, fontSize = 14.sp)
+                }
+                BasicTextField(
+                    value = body,
+                    onValueChange = { if (it.length <= 3000) onBodyChange(it) },
+                    enabled = !isSending,
+                    textStyle = TextStyle(color = IosColors.Label, fontSize = 14.sp, lineHeight = 20.sp),
+                    cursorBrush = SolidColor(IosColors.Blue),
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+    item {
+        Button(
+            onClick = onSend,
+            enabled = !isSending,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
+        ) {
+            Text(
+                text = if (isSending) "发送中..." else "送出私信",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

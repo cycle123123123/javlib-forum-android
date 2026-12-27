@@ -18,8 +18,6 @@ class PmParseException(message: String) : IOException(message)
 
 internal object PmParser {
 
-    fun parseListResult(html: String): PmListParseResult = parseListResult(Jsoup.parse(html))
-
     private fun parseListResult(doc: Document): PmListParseResult {
         val candidates = pmListTableCandidates(doc)
         if (candidates.isEmpty()) {
@@ -155,10 +153,6 @@ internal object PmParser {
             is PmListParseResult.Valid -> result.messages
             is PmListParseResult.Unrecognized -> throw PmParseException(result.reason)
         }
-    }
-
-    fun hasTarget(html: String, pmId: String, targetUrl: String): Boolean {
-        return hasTarget(Jsoup.parse(html), pmId, targetUrl)
     }
 
     fun hasTarget(doc: Document, pmId: String, targetUrl: String): Boolean {

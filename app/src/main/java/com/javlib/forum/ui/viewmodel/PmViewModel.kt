@@ -59,14 +59,11 @@ class PmViewModel(application: Application) : AndroidViewModel(application) {
         fetchDetail = repository::fetchPmDetail,
         deleteMessage = repository::deletePrivateMessage,
         sendMessage = repository::sendPrivateMessage,
-        onUnreadCount = appStateStore::setUnreadPmCount,
         onCloudflare = appStateStore::openCloudflareWebView,
         onLoginRequired = appStateStore::openLoginWebView,
         onSnack = appStateStore::showSnack,
         getSessionGeneration = appStateStore::currentSessionGeneration,
-        onUnreadCountForSession = { count, sessionGen ->
-            appStateStore.setUnreadPmCount(count, sessionGen)
-        }
+        onUnreadCountForSession = appStateStore::setUnreadPmCount
     )
 
     val uiState: StateFlow<PmUiState> = coordinator.uiState
@@ -136,12 +133,11 @@ internal class PmCoordinator(
     fetchDetail: suspend (PrivateMessage, Boolean) -> PrivateMessageDetail,
     deleteMessage: suspend (String, Boolean) -> List<PrivateMessage>,
     sendMessage: suspend (String, String, String) -> Unit,
-    onUnreadCount: (Int) -> Unit = {},
     onCloudflare: (String) -> Unit,
     onLoginRequired: () -> Unit,
     onSnack: (String) -> Unit,
     getSessionGeneration: () -> Long = { 0L },
-    onUnreadCountForSession: (count: Int, sessionGeneration: Long) -> Unit = { count, _ -> onUnreadCount(count) }
+    onUnreadCountForSession: (count: Int, sessionGeneration: Long) -> Unit = { _, _ -> }
 ) {
     private val _uiState = MutableStateFlow(PmUiState())
     val uiState: StateFlow<PmUiState> = _uiState.asStateFlow()

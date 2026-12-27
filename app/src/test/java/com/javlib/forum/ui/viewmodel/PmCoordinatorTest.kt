@@ -111,7 +111,7 @@ class PmCoordinatorTest {
                 fetchDetail = { msg, outbox -> detail(msg.id, outbox) },
                 deleteMessage = { _, _ -> deleteGate.await() },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = { unreadCount = it },
+                onUnreadCountForSession = { count, _ -> unreadCount = count },
                 onCloudflare = {},
                 onLoginRequired = {},
                 onSnack = { snacks++ }
@@ -162,7 +162,6 @@ class PmCoordinatorTest {
                     throw CloudflareChallengeException("https://example.com/cf")
                 },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = {},
                 onCloudflare = { cfCalls++ },
                 onLoginRequired = {},
                 onSnack = { snacks++ }
@@ -203,7 +202,7 @@ class PmCoordinatorTest {
                 fetchDetail = { msg, outbox -> detail(msg.id, outbox) },
                 deleteMessage = { _, _ -> listOf(pm("2", unread = true)) },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = { unreadCount = it },
+                onUnreadCountForSession = { count, _ -> unreadCount = count },
                 onCloudflare = {},
                 onLoginRequired = {},
                 onSnack = { snack = it }
@@ -235,7 +234,6 @@ class PmCoordinatorTest {
                 fetchDetail = { msg, outbox -> detail(msg.id, outbox) },
                 deleteMessage = { _, _ -> throw IOException("timeout") },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = {},
                 onCloudflare = {},
                 onLoginRequired = {},
                 onSnack = { snack = it }
@@ -277,7 +275,7 @@ class PmCoordinatorTest {
                     }
                 },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = { unreadCount = it },
+                onUnreadCountForSession = { count, _ -> unreadCount = count },
                 onCloudflare = {},
                 onLoginRequired = {},
                 onSnack = { snacks += it }
@@ -384,7 +382,6 @@ class PmCoordinatorTest {
                 fetchDetail = { msg, outbox -> detail(msg.id, outbox) },
                 deleteMessage = { _, _ -> throw nextError },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = {},
                 onCloudflare = { cfUrls += it },
                 onLoginRequired = { loginCalls++ },
                 onSnack = { snacks += it }
@@ -447,7 +444,6 @@ class PmCoordinatorTest {
                     )
                 },
                 sendMessage = { _, _, _ -> },
-                onUnreadCount = {},
                 onCloudflare = { cfCalls++ },
                 onLoginRequired = {},
                 onSnack = { snacks += it }

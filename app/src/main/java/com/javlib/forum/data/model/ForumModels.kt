@@ -92,17 +92,10 @@ data class UserProfile(
 
 data class SocialUserItem(
     val username: String,
-    val subtitle: String = "",
-    val profileUrl: String = "",
-    val checkboxName: String = "",
-    val checkboxValue: String = ""
+    val subtitle: String = ""
 )
 
-data class FavUsersPage(
-    val users: List<SocialUserItem>,
-    val removeFormAction: String,
-    val hiddenFields: Map<String, String>
-)
+data class FavUsersPage(val users: List<SocialUserItem>)
 
 data class SignaturePage(
     val currentSignature: String,
@@ -112,14 +105,7 @@ data class SignaturePage(
     val maxLength: Int = 500
 )
 
-data class BlacklistPage(
-    val users: List<SocialUserItem>,
-    val addFormAction: String,
-    val addFieldName: String,
-    val addHiddenFields: Map<String, String>,
-    val removeFormAction: String,
-    val removeHiddenFields: Map<String, String>
-)
+data class BlacklistPage(val users: List<SocialUserItem>)
 
 data class CommentedItem(
     val id: String,
