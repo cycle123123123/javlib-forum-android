@@ -1,6 +1,7 @@
 package com.javlib.forum.ui.screens
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,14 +33,20 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetScaffoldState
+import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +84,13 @@ import com.javlib.forum.ui.viewmodel.VideoDetailState
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
-@OptIn(ExperimentalLayoutApi::class)
+private data class FullscreenGalleryState(
+    val imageUrls: List<String>,
+    val initialIndex: Int,
+    val title: String
+)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun VideoDetailScreen(
     state: VideoDetailState,
@@ -94,20 +107,21 @@ fun VideoDetailScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var fullscreenImageUrl by remember { mutableStateOf<String?>(null) }
+    var fullscreenGallery by remember(state.videoId) { mutableStateOf<FullscreenGalleryState?>(null) }
 
     val detail = state.detail
     val headerTitle = detail?.code?.ifBlank { state.initialCode }
         ?: state.initialCode.ifBlank { state.videoId }
 
-    fullscreenImageUrl?.let { url ->
+    fullscreenGallery?.let { gallery ->
         FullScreenImageDialog(
-            imageUrl = url,
+            imageUrls = gallery.imageUrls,
+            initialIndex = gallery.initialIndex,
             httpClient = httpClient,
-            onDismiss = { fullscreenImageUrl = null },
+            onDismiss = { fullscreenGallery = null },
             onOpenInBrowser = { targetUrl ->
-                fullscreenImageUrl = null
-                onOpenWebView("查看封面", targetUrl)
+                fullscreenGallery = null
+                onOpenWebView(gallery.title, targetUrl)
             },
             onSaveFeedback = onFeedback
         )
@@ -163,7 +177,76 @@ fun VideoDetailScreen(
                     onRetry = onRefresh,
                     onVerify = onOpenVerify
                 )
-                detail != null -> Column(modifier = Modifier.fillMaxSize()) {
+                detail != null -> {
+                    val listState = rememberLazyListState()
+                    val scope = rememberCoroutineScope()
+                    val totalCommentCount = detail.reviews.size + detail.comments.size
+                    val bottomSheetState = rememberStandardBottomSheetState(
+                        initialValue = SheetValue.PartiallyExpanded,
+                        skipHiddenState = true
+                    )
+                    val scaffoldState = rememberBottomSheetScaffoldState(
+                        bottomSheetState = bottomSheetState
+                    )
+                    var selectedCommentTab by remember(state.videoId) {
+                        mutableStateOf(VideoCommentTab.ALL)
+                    }
+                    var selectedCommentSort by remember(state.videoId) {
+                        mutableStateOf(VideoCommentSort.DEFAULT)
+                    }
+
+                    LaunchedEffect(state.videoId) {
+                        if (bottomSheetState.currentValue == SheetValue.Expanded) {
+                            bottomSheetState.partialExpand()
+                        }
+                    }
+
+                    BackHandler(
+                        enabled = bottomSheetState.currentValue == SheetValue.Expanded ||
+                            bottomSheetState.targetValue == SheetValue.Expanded
+                    ) {
+                        scope.launch { bottomSheetState.partialExpand() }
+                    }
+
+                    BottomSheetScaffold(
+                        scaffoldState = scaffoldState,
+                        sheetPeekHeight = 84.dp,
+                        sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                        sheetContainerColor = IosColors.Surface,
+                        sheetContentColor = IosColors.Label,
+                        sheetShadowElevation = 8.dp,
+                        sheetDragHandle = null,
+                        containerColor = IosColors.Background,
+                        sheetContent = {
+                            VideoCommentsBottomSheetContent(
+                                videoId = state.videoId,
+                                reviews = detail.reviews,
+                                comments = detail.comments,
+                                selectedTab = selectedCommentTab,
+                                selectedSort = selectedCommentSort,
+                                mirrorHost = mirrorHost,
+                                onSelectTab = { tab ->
+                                    selectedCommentTab = tab
+                                    if (bottomSheetState.currentValue != SheetValue.Expanded) {
+                                        scope.launch { bottomSheetState.expand() }
+                                    }
+                                },
+                                onSelectSort = { selectedCommentSort = it },
+                                onHeaderClick = {
+                                    scope.launch {
+                                        if (bottomSheetState.currentValue == SheetValue.Expanded) {
+                                            bottomSheetState.partialExpand()
+                                        } else {
+                                            bottomSheetState.expand()
+                                        }
+                                    }
+                                },
+                                onOpenVideo = onOpenVideo,
+                                onOpenWebView = onOpenWebView
+                            )
+                        }
+                    ) { innerPadding ->
+                    Column(modifier = Modifier.fillMaxSize()) {
                     if (state.isLoading) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
@@ -178,18 +261,15 @@ fun VideoDetailScreen(
                             onVerify = onOpenVerify
                         )
                     }
-                    val listState = rememberLazyListState()
-                    val scope = rememberCoroutineScope()
-                    // The metadata item is emitted even when it has no rows.
-                    val commentsItemIndex = 4 +
-                        (if (detail.previewImages.isNotEmpty()) 1 else 0) +
-                        (if (detail.cast.isNotEmpty()) 1 else 0) +
-                        (if (detail.genres.isNotEmpty()) 1 else 0)
-                    val totalCommentCount = detail.reviews.size + detail.comments.size
 
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(14.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            top = 14.dp,
+                            end = 14.dp,
+                            bottom = innerPadding.calculateBottomPadding() + 14.dp
+                        ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     ) {
@@ -204,7 +284,11 @@ fun VideoDetailScreen(
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(IosColors.Fill)
                                     .clickable(enabled = hasCover) {
-                                        fullscreenImageUrl = detail.coverUrl
+                                        fullscreenGallery = FullscreenGalleryState(
+                                            imageUrls = listOf(detail.coverUrl),
+                                            initialIndex = 0,
+                                            title = "查看封面"
+                                        )
                                     }
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -240,7 +324,11 @@ fun VideoDetailScreen(
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(IosColors.Fill)
                                     .clickable(enabled = detail.coverUrl.isNotBlank()) {
-                                        fullscreenImageUrl = detail.coverUrl
+                                        fullscreenGallery = FullscreenGalleryState(
+                                            imageUrls = listOf(detail.coverUrl),
+                                            initialIndex = 0,
+                                            title = "查看封面"
+                                        )
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -346,7 +434,7 @@ fun VideoDetailScreen(
                                                 .background(IosColors.Fill)
                                                 .clickable {
                                                     scope.launch {
-                                                        listState.animateScrollToItem(commentsItemIndex)
+                                                        bottomSheetState.expand()
                                                     }
                                                 }
                                                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -476,6 +564,9 @@ fun VideoDetailScreen(
                     // Preview thumbnails (速览图)
                     if (detail.previewImages.isNotEmpty()) {
                         item {
+                            val previewUrls = remember(detail.previewImages) {
+                                detail.previewImages.map { it.fullUrl }
+                            }
                             IosGroupedCard {
                                 Column(
                                     modifier = Modifier
@@ -494,11 +585,17 @@ fun VideoDetailScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            detail.previewImages.forEachIndexed { idx, preview ->
+                                            detail.previewImages.forEachIndexed { idx, _ ->
                                                 CatalogChip(
                                                     label = "图 ${idx + 1}",
                                                     accent = true,
-                                                    onClick = { fullscreenImageUrl = preview.fullUrl }
+                                                    onClick = {
+                                                        fullscreenGallery = FullscreenGalleryState(
+                                                            imageUrls = previewUrls,
+                                                            initialIndex = idx,
+                                                            title = "查看速览图"
+                                                        )
+                                                    }
                                                 )
                                             }
                                         }
@@ -512,7 +609,13 @@ fun VideoDetailScreen(
                                                         .size(width = 140.dp, height = 94.dp)
                                                         .clip(RoundedCornerShape(8.dp))
                                                         .background(IosColors.Fill)
-                                                        .clickable { fullscreenImageUrl = preview.fullUrl }
+                                                        .clickable {
+                                                            fullscreenGallery = FullscreenGalleryState(
+                                                                imageUrls = previewUrls,
+                                                                initialIndex = idx,
+                                                                title = "查看速览图"
+                                                            )
+                                                        }
                                                 ) {
                                                     AsyncImage(
                                                         model = ImageRequest.Builder(context)
@@ -616,123 +719,7 @@ fun VideoDetailScreen(
                             }
                         }
                     }
-
-                    // Reviews & Comments
-                    item {
-                        val allComments = remember(detail.reviews, detail.comments) {
-                            buildList<Pair<String, VideoComment>> {
-                                detail.reviews.forEach { add("影评" to it) }
-                                detail.comments.forEach { add("评论" to it) }
-                            }
-                        }
-                        IosGroupedCard {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "影评与评论 (${allComments.size})",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IosColors.Label
-                                )
-                                if (allComments.isEmpty()) {
-                                    Text(
-                                        text = "暂无评论",
-                                        color = IosColors.Muted,
-                                        fontSize = 13.sp
-                                    )
-                                } else {
-                                    allComments.forEachIndexed { idx, (badge, comment) ->
-                                        if (idx > 0) IosHairline()
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 4.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = badge,
-                                                    color = IosColors.Blue,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(IosColors.Blue.copy(alpha = 0.1f))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                                Text(
-                                                    text = comment.author,
-                                                    color = IosColors.Label,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                if (comment.score.isNotBlank()) {
-                                                    Text(
-                                                        text = "★ ${comment.score}",
-                                                        color = IosColors.Orange,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.weight(1f))
-                                                if (comment.date.isNotBlank()) {
-                                                    Text(
-                                                        text = comment.date,
-                                                        color = IosColors.Muted,
-                                                        fontSize = 11.sp
-                                                    )
-                                                }
-                                            }
-                                            if (comment.content.isNotBlank()) {
-                                                val linkStyle = TextLinkStyles(
-                                                    style = SpanStyle(
-                                                        color = IosColors.Blue,
-                                                        textDecoration = TextDecoration.Underline
-                                                    )
-                                                )
-                                                val annotatedContent = remember(comment.content) {
-                                                    val matches = findHttpUrls(comment.content)
-                                                    buildAnnotatedString {
-                                                        append(comment.content)
-                                                        matches.forEach { (range, url) ->
-                                                            addLink(
-                                                                LinkAnnotation.Clickable(
-                                                                    tag = "URL",
-                                                                    styles = linkStyle,
-                                                                    linkInteractionListener = {
-                                                                        val targetVideoId = CatalogParser.parseVideoLink(url, mirrorHost)
-                                                                        if (targetVideoId != null) {
-                                                                            onOpenVideo(targetVideoId)
-                                                                        } else {
-                                                                            onOpenWebView("查看链接", url)
-                                                                        }
-                                                                    }
-                                                                ),
-                                                                start = range.first,
-                                                                end = range.last + 1
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Text(
-                                                    text = annotatedContent,
-                                                    color = IosColors.Label,
-                                                    fontSize = 13.sp,
-                                                    lineHeight = 19.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    }
                     }
                     }
                 }
