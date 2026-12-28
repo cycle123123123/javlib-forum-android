@@ -34,7 +34,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.CatalogSearchType
@@ -98,7 +99,6 @@ fun CatalogScreen(
     onSearchSubmit: () -> Unit,
     onSelectSearchHistory: (String) -> Unit,
     onClearSearchHistory: () -> Unit,
-    onOpenWebSearch: () -> Unit,
     onOpenSubList: (CatalogListTarget) -> Unit,
     onOpenVideo: (VideoItem) -> Unit,
     onOpenVerify: () -> Unit
@@ -210,7 +210,6 @@ fun CatalogScreen(
                     onSubmit = onSearchSubmit,
                     onSelectHistory = onSelectSearchHistory,
                     onClearHistory = onClearSearchHistory,
-                    onOpenWebSearch = onOpenWebSearch,
                     onOpenGenres = { onSelectSection(CatalogSection.GENRES) },
                     onOpenStarDirectory = { onSelectSection(CatalogSection.STAR_DIRECTORY) },
                     onOpenGenre = { id, name -> onOpenSubList(CatalogListTarget.Genre(id, name)) }
@@ -950,19 +949,66 @@ private fun StarListContent(
                                             )
                                         }
                                     }
-                                    if (!textOnlyMode && star.avatarUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(star.avatarUrl)
-                                                .crossfade(true)
-                                                .build(),
-                                            contentDescription = star.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(IosColors.Fill)
-                                        )
+                                    if (!textOnlyMode) {
+                                        if (star.avatarUrl.isNotBlank()) {
+                                            SubcomposeAsyncImage(
+                                                model = ImageRequest.Builder(context)
+                                                    .data(star.avatarUrl)
+                                                    .crossfade(true)
+                                                    .build(),
+                                                contentDescription = star.name,
+                                                contentScale = ContentScale.Crop,
+                                                loading = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(IosColors.Fill),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Person,
+                                                            contentDescription = null,
+                                                            tint = IosColors.Muted,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                },
+                                                error = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(IosColors.Fill),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Person,
+                                                            contentDescription = null,
+                                                            tint = IosColors.Muted,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(IosColors.Fill)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(IosColors.Fill),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Person,
+                                                    contentDescription = null,
+                                                    tint = IosColors.Muted,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = star.name,
@@ -1012,7 +1058,6 @@ private fun AdvancedSearchContent(
     onSubmit: () -> Unit,
     onSelectHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
-    onOpenWebSearch: () -> Unit,
     onOpenGenres: () -> Unit,
     onOpenStarDirectory: () -> Unit,
     onOpenGenre: (id: String, name: String) -> Unit
@@ -1058,7 +1103,7 @@ private fun AdvancedSearchContent(
                         Text("按识别码搜索", fontWeight = FontWeight.SemiBold)
                     }
                     Text(
-                        text = "提示：输入完整识别码将直接打开详情页；输入厂牌前缀（如 SSIS）可浏览匹配列表。多条件标题/演员搜索可使用下方网页入口。",
+                        text = "提示：输入完整识别码将直接打开详情页；输入厂牌前缀（如 SSIS）可浏览匹配列表。也可通过「演员名鉴」或「依分类」快速浏览。",
                         color = IosColors.Muted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -1075,18 +1120,11 @@ private fun AdvancedSearchContent(
                             Text("演员名鉴", fontSize = 12.sp, color = IosColors.Blue)
                         }
                         OutlinedButton(
-                            onClick = onOpenWebSearch,
+                            onClick = onOpenGenres,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInBrowser,
-                                contentDescription = null,
-                                tint = IosColors.Blue,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("网页搜索", fontSize = 12.sp, color = IosColors.Blue)
+                            Text("依分类浏览", fontSize = 12.sp, color = IosColors.Blue)
                         }
                     }
                 }

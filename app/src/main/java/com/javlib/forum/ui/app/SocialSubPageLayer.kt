@@ -1,6 +1,7 @@
 package com.javlib.forum.ui.app
 
 import androidx.compose.runtime.Composable
+import com.javlib.forum.data.network.CatalogParser
 import com.javlib.forum.data.network.ForumLinkTarget
 import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.ui.screens.BlacklistScreen
@@ -20,6 +21,7 @@ fun SocialSubPageLayer(
     onPmUser: (String) -> Unit,
     onOpenTopic: (topicId: Int, page: Int) -> Unit,
     onOpenBoard: (boardId: Int, page: Int) -> Unit,
+    onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, url: String) -> Unit
 ) {
     FullScreenLayer {
@@ -75,7 +77,13 @@ fun SocialSubPageLayer(
                             onOpenBoard(target.boardId, target.page)
                         }
                         null -> if (item.url.isNotBlank()) {
-                            onOpenWebView(item.title, item.url)
+                            val videoId = CatalogParser.parseVideoLink(item.url)
+                            if (videoId != null) {
+                                accountViewModel.closeSocialPage()
+                                onOpenVideo(videoId)
+                            } else {
+                                onOpenWebView(item.title, item.url)
+                            }
                         }
                     }
                 }

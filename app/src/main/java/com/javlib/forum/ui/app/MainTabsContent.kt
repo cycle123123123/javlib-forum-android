@@ -105,12 +105,6 @@ fun MainTabContent(
             onSearchSubmit = { catalogViewModel.submitSearch() },
             onSelectSearchHistory = { kw -> catalogViewModel.searchFromHistory(kw) },
             onClearSearchHistory = { catalogViewModel.clearSearchHistory() },
-            onOpenWebSearch = {
-                appStateStore.openInAppWebView(
-                    title = "网页进阶搜索",
-                    relativeOrFullUrl = "search.php"
-                )
-            },
             onOpenSubList = { target -> catalogViewModel.openSubList(target) },
             onOpenVideo = { video ->
                 catalogViewModel.openVideo(

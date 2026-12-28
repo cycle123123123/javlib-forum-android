@@ -1,6 +1,7 @@
 package com.javlib.forum.ui.app
 
 import androidx.compose.runtime.Composable
+import com.javlib.forum.data.network.CatalogParser
 import com.javlib.forum.data.network.ForumLinkTarget
 import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.ui.screens.UserProfileScreen
@@ -16,6 +17,7 @@ fun UserProfileLayer(
     onFilterTopicAuthor: (String) -> Unit,
     onOpenTopic: (topicId: Int, page: Int, pushToBackStack: Boolean) -> Unit,
     onOpenBoard: (boardId: Int, page: Int) -> Unit,
+    onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, url: String) -> Unit
 ) {
     FullScreenLayer {
@@ -49,7 +51,13 @@ fun UserProfileLayer(
                         onOpenBoard(target.boardId, target.page)
                     }
                     null -> if (url.isNotBlank()) {
-                        onOpenWebView("查看帖子/影片", url)
+                        val videoId = CatalogParser.parseVideoLink(url)
+                        if (videoId != null) {
+                            userProfileViewModel.closeProfile()
+                            onOpenVideo(videoId)
+                        } else {
+                            onOpenWebView("查看帖子/影片", url)
+                        }
                     }
                 }
             }

@@ -282,6 +282,9 @@ private fun JavLibForumApp(
                     topicViewModel.closeAllTopics()
                     feedViewModel.selectBoard(boardId, switchToForumTab = true, page = page)
                 },
+                onOpenVideo = { videoId ->
+                    catalogViewModel.openVideo(videoId = videoId)
+                },
                 onOpenWebView = { title, url -> appStateStore.openInAppWebView(title, url) }
             )
         }
@@ -343,6 +346,9 @@ private fun JavLibForumApp(
                     topicViewModel.closeAllTopics()
                     feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
                 },
+                onOpenVideo = { videoId ->
+                    catalogViewModel.openVideo(videoId = videoId)
+                },
                 onOpenWebView = { title, url ->
                     appStateStore.openInAppWebView(title = title, relativeOrFullUrl = url)
                 }
@@ -366,7 +372,11 @@ private fun JavLibForumApp(
                     httpClient = appStateStore.repository.httpClient,
                     catalogViewModel = catalogViewModel,
                     onOpenWebView = { title, url ->
-                        appStateStore.openInAppWebView(title = title, relativeOrFullUrl = url)
+                        appStateStore.openInAppWebView(
+                            title = title,
+                            relativeOrFullUrl = url,
+                            refreshOnClose = url.contains("?v=", ignoreCase = true)
+                        )
                     },
                     onOpenVerify = { appStateStore.openCloudflareWebView() },
                     onFeedback = { msg -> appStateStore.showSnack(msg) }

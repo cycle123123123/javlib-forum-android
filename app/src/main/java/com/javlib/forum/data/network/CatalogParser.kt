@@ -350,10 +350,11 @@ object CatalogParser {
                 }
                 val imgEl = node.selectFirst("img")
                 val avatarUrl = imgEl?.let {
-                    normalizeAssetUrl(
-                        it.attr("src").ifBlank { it.attr("data-src") },
-                        baseOrigin
-                    )
+                    val raw = it.attr("src")
+                        .ifBlank { it.attr("data-src") }
+                        .ifBlank { it.attr("data-original") }
+                        .ifBlank { it.attr("data-lazy-src") }
+                    normalizeAssetUrl(raw, baseOrigin)
                 }.orEmpty()
 
                 rawItems += StarItem(

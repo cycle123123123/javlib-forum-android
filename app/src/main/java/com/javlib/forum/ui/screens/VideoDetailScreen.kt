@@ -64,6 +64,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.VideoComment
+import com.javlib.forum.data.network.CatalogParser
 import com.javlib.forum.ui.screens.topic.FullScreenImageDialog
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
@@ -82,6 +83,7 @@ fun VideoDetailScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSubList: (CatalogListTarget) -> Unit,
+    onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenVerify: () -> Unit,
     onFeedback: (String) -> Unit
@@ -144,11 +146,6 @@ fun VideoDetailScreen(
                     contentDescription = "刷新",
                     tint = IosColors.Blue
                 )
-            }
-            TextButton(
-                onClick = { onOpenWebView(headerTitle, "?v=${state.videoId}") }
-            ) {
-                Text("网页", color = IosColors.Blue, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
         }
         IosHairline()
@@ -629,7 +626,12 @@ fun VideoDetailScreen(
                                                                     tag = "URL",
                                                                     styles = linkStyle,
                                                                     linkInteractionListener = {
-                                                                        onOpenWebView("查看链接", url)
+                                                                        val targetVideoId = CatalogParser.parseVideoLink(url)
+                                                                        if (targetVideoId != null) {
+                                                                            onOpenVideo(targetVideoId)
+                                                                        } else {
+                                                                            onOpenWebView("查看链接", url)
+                                                                        }
                                                                     }
                                                                 ),
                                                                 start = range.first,

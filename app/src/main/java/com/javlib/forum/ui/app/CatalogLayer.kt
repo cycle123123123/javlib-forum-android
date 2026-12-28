@@ -53,6 +53,7 @@ fun VideoDetailLayer(
             onBack = { catalogViewModel.closeTopOverlay() },
             onRefresh = { catalogViewModel.refreshCurrentVideo() },
             onOpenSubList = { target -> catalogViewModel.openSubList(target) },
+            onOpenVideo = { videoId -> catalogViewModel.openVideo(videoId = videoId) },
             onOpenWebView = onOpenWebView,
             onOpenVerify = onOpenVerify,
             onFeedback = onFeedback

@@ -367,10 +367,6 @@ fun AccountScreen(
                             )
                         }
                         IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        AccountRow("番号资料库（附带入口）", "WebView") {
-                            onOpenWebPage("JAVLibrary 资料库", "vl_newrelease.php")
-                        }
-                        IosHairline(modifier = Modifier.padding(start = 16.dp))
                         AccountRow("管理原站帐号 / 登出", "myaccount.php") {
                             onOpenWebPage("原站帐号页", "myaccount.php")
                         }
