@@ -1,0 +1,38 @@
+# 开发进度（PROGRESS）
+
+> 当前基线版本：**`v1.2.4`**（`versionCode = 13`，commit `e850e02`）
+
+## 已完成
+
+- **论坛核心**：版块列表、帖子分页、标题/坛友搜索、帖子详情、引用/隐藏块、发帖/回复/编辑/删帖、楼层图片缩放与保存、作者筛选；已移除论坛顶部冗余搜索历史堆积（`v1.2.2`）。
+- **影片与演员目录（`v1.2.0`–`v1.2.4`）**：
+  - 底部第 5 个标签页「影片」：新话题、新发行、新加入、最想要、高评价、依分类（即时筛选）、演员排行（Top 20）、演员名鉴（A–Z 双列网格）、识别码搜索（完整番号直达详情 / 前缀浏览列表）。
+  - 影片详情页：封面放大、识别码一键复制（Android 13+ 避免双重提示）、元数据跳转（导演/制作商/发行商/演员/分类）、**速览图画廊**（DMM 高清图升级 + 无图模式芯片）、影评与评论（BBCode 清理、可点击链接、一键跳转芯片）。
+  - 体验与导航：无图模式紧凑单列列表与 52dp 详情横条；榜单金银铜徽章与细边框；重复识别码短 ID 后缀；站内 `?v=` 链接原生路由；保留返回时的列表滚动位置与导航状态（`v1.2.4`）。
+- **私信、帐号与社交**：收发件箱隔离、未读计数、关注/黑名单/签名档/评论记录、登录与 Cloudflare 会话同步、原生退出登录、恢复必要原站网页操作入口（`v1.2.4`）。
+- **应用内更新与发布脚本**：GitHub Releases 检查更新、Root 静默安装、[scripts/publish_release.ps1](../scripts/publish_release.ps1) 安全发布流水线。
+- **工程文档与协作规范**：新增 `README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md`、`docs/PROGRESS.md`、`CHANGELOG.md`。
+
+## 待处理（Backlog）
+
+- [ ] 影片本地收藏与浏览历史（在「收藏」标签页与论坛帖子分栏展示）。
+- [ ] 考虑为桌面端 `search.php` 的常用筛选条件（标题/演员/多标签）补齐原生 Compose 搜索抽屉。
+- [ ] 排查并验证是否可通过原生 AJAX 支持影片评分与想看/看过/拥有标记。
+- [ ] 迁移 `MainActivity.kt` 中 `statusBarColor` / `navigationBarColor` 废弃 API 告警（Edge-to-Edge）。
+
+## 已知问题与上游限制
+
+- **演员排行仅 20 条**：上游 `star_mostfav.php` 固定返回 Top 20 且无分页，需浏览更多演员时请使用「演员名鉴」（A–Z 分页）。
+- **演员头像/封面受网络环境影响**：`v1.2.1` 已兼容懒加载属性并添加圆形默认人物占位图标；若设备网络直连 DMM/镜像 CDN 受限，头像仍可能回退为占位图标。
+- **Release 构建临时 worktree 清理告警**：Windows 下 `publish_release.ps1` 收尾时偶发因文件句柄占用无法自动删除临时目录 `C:\Users\CYCLE\AppData\Local\Temp\javlib-release-*`，不影响已发布的 Release，可手动清理。
+- **Debug 签名证书**：当前 Release 包使用 Android Debug 证书签名（`b0edc1a9...eea5f3`），后续若切换正式签名证书需评估老用户覆盖安装兼容性。
+
+## 最近一次验证结果
+
+| 时间 | 范围 | 命令 / 环境 | 结果 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-28 | `v1.2.4` 发布 | `scripts/publish_release.ps1`（`e850e02`） | 已打 tag `v1.2.4` 并发布（以实际 CI/脚本输出为准） |
+| 2026-12-28 | `v1.2.3` 速览图与单测 | `testDebugUnitTest assembleRelease` + `emulator-5572` 实测 `YAKO-104`（速览图 19 张） | 通过（`01327607...2ee63`） |
+| 2026-12-28 | `v1.2.2` 论坛搜索栏清理 | `testDebugUnitTest assembleRelease` | 通过（`15ee4d04...245b`） |
+| 2026-12-28 | `v1.2.0` 3 轮多智能体 QA | `emulator-5572` 浅色/深色/无图全流程实测 + `testDebugUnitTest assembleDebug assembleRelease` | 通过，零 `AndroidRuntime:E` |
+| 2026-12-28 | 文档建立 | 仅新增 Markdown 文档（未改动源码） | 无需重复构建，已核对 `git status` 与路径 |
