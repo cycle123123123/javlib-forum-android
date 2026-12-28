@@ -1,6 +1,6 @@
 # 开发进度（PROGRESS）
 
-> 当前基线版本：**`v1.2.5`**（`versionCode = 14`，功能 commit `cddbdbe`）
+> 当前基线版本：**`v1.2.6`**（`versionCode = 15`，功能 commit `91b247c`）
 
 ## 已完成
 
@@ -10,7 +10,7 @@
   - 影片详情页：封面放大、识别码一键复制（Android 13+ 避免双重提示）、元数据跳转（导演/制作商/发行商/演员/分类）、**速览图画廊**（DMM 高清图升级 + 无图模式芯片 + 全屏左右滑动切换）、**底部可拖拽评论抽屉**（全部/影评/评论分段切换、默认/最新排序、长评论展开收起、BBCode 清理与可点击链接）。
   - 体验与导航：无图模式紧凑单列列表与 52dp 详情横条；榜单金银铜徽章与细边框；重复识别码短 ID 后缀；站内 `?v=` 链接原生路由；保留返回时的列表滚动位置与导航状态（`v1.2.4`）。
 - **私信、帐号与社交**：收发件箱隔离、未读计数、关注/黑名单/签名档/评论记录、登录与 Cloudflare 会话同步、原生退出登录、恢复必要原站网页操作入口（`v1.2.4`）。
-- **应用内更新与发布脚本**：GitHub Releases 检查更新、Root 静默安装、[scripts/publish_release.ps1](../scripts/publish_release.ps1) 安全发布流水线。
+- **应用内更新与发布脚本**：GitHub Releases 检查更新（支持 API 403/429 自动降级至网页版 Release 链路）、Root 静默安装、[scripts/publish_release.ps1](../scripts/publish_release.ps1) 安全发布流水线。
 - **工程文档与协作规范**：新增 `README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md`、`docs/PROGRESS.md`、`CHANGELOG.md`。
 
 ## 待处理（Backlog）
@@ -31,7 +31,8 @@
 
 | 时间 | 范围 | 命令 / 环境 | 结果 |
 | :--- | :--- | :--- | :--- |
-| 2026-12-28 | `v1.2.5` 速览图滑动与评论抽屉 | `testDebugUnitTest assembleRelease`（`cddbdbe`） | 通过（R8 构建与单测全部通过） |
+| 2026-12-28 | `v1.2.6` 更新 403 自动降级 | `scripts/publish_release.ps1`（含 `testDebugUnitTest assembleRelease`） | 208 项单测通过，构建与发布待脚本完成 |
+| 2026-12-28 | `v1.2.5` 速览图滑动与评论抽屉 | `scripts/publish_release.ps1`（`580bd86`） | 已打 tag `v1.2.5` 并发布 |
 | 2026-12-28 | `v1.2.4` 发布 | `scripts/publish_release.ps1`（`e850e02`） | 已打 tag `v1.2.4` 并发布（以实际 CI/脚本输出为准） |
 | 2026-12-28 | `v1.2.3` 速览图与单测 | `testDebugUnitTest assembleRelease` + `emulator-5572` 实测 `YAKO-104`（速览图 19 张） | 通过（`01327607...2ee63`） |
 | 2026-12-28 | `v1.2.2` 论坛搜索栏清理 | `testDebugUnitTest assembleRelease` | 通过（`15ee4d04...245b`） |
