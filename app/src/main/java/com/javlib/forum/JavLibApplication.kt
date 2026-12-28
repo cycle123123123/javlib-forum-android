@@ -10,6 +10,7 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.javlib.forum.data.network.CatalogRepository
 import com.javlib.forum.data.network.ForumRepository
 import com.javlib.forum.data.network.SessionStore
 import com.javlib.forum.data.session.AppStateStore
@@ -23,6 +24,8 @@ class JavLibApplication : Application() {
         private set
     lateinit var repository: ForumRepository
         private set
+    lateinit var catalogRepository: CatalogRepository
+        private set
     lateinit var appStateStore: AppStateStore
         private set
     lateinit var appUpdateCoordinator: AppUpdateCoordinator
@@ -35,6 +38,7 @@ class JavLibApplication : Application() {
         }
         sessionStore = SessionStore(this)
         repository = ForumRepository(sessionStore)
+        catalogRepository = CatalogRepository(sessionStore, repository.webEngine)
         appStateStore = AppStateStore(sessionStore, repository)
         appUpdateCoordinator = AppUpdateCoordinator(
             preferences = object : AppUpdatePreferences {

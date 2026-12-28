@@ -99,7 +99,7 @@ internal fun FullScreenImageDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
+                .background(Color.Black)
                 .onSizeChanged { containerSize = it }
                 .pointerInput(imageUrl) {
                     detectTapGestures(

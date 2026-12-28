@@ -34,6 +34,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.javlib.forum.data.session.AppStateStore
 import com.javlib.forum.data.update.AppUpdateCoordinator
+import com.javlib.forum.ui.app.CatalogSubListLayer
 import com.javlib.forum.ui.app.ComposeTopicLayer
 import com.javlib.forum.ui.app.IosBottomTabBar
 import com.javlib.forum.ui.app.MainTabContent
@@ -42,11 +43,14 @@ import com.javlib.forum.ui.app.PmDetailLayer
 import com.javlib.forum.ui.app.SocialSubPageLayer
 import com.javlib.forum.ui.app.TopicDetailLayer
 import com.javlib.forum.ui.app.UserProfileLayer
+import com.javlib.forum.ui.app.VideoDetailLayer
 import com.javlib.forum.ui.screens.AppUpdateDialogHost
 import com.javlib.forum.ui.screens.WebViewModalScreen
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosLightTheme
 import com.javlib.forum.ui.viewmodel.AccountViewModel
+import com.javlib.forum.ui.viewmodel.CatalogOverlayKind
+import com.javlib.forum.ui.viewmodel.CatalogViewModel
 import com.javlib.forum.ui.viewmodel.FeedViewModel
 import com.javlib.forum.ui.viewmodel.MainTab
 import com.javlib.forum.ui.viewmodel.PmViewModel
@@ -55,6 +59,7 @@ import com.javlib.forum.ui.viewmodel.UserProfileViewModel
 
 class MainActivity : ComponentActivity() {
     private val feedViewModel: FeedViewModel by viewModels()
+    private val catalogViewModel: CatalogViewModel by viewModels()
     private val topicViewModel: TopicViewModel by viewModels()
     private val pmViewModel: PmViewModel by viewModels()
     private val accountViewModel: AccountViewModel by viewModels()
@@ -95,6 +100,7 @@ class MainActivity : ComponentActivity() {
                         appStateStore = appStateStore,
                         updateCoordinator = app.appUpdateCoordinator,
                         feedViewModel = feedViewModel,
+                        catalogViewModel = catalogViewModel,
                         topicViewModel = topicViewModel,
                         pmViewModel = pmViewModel,
                         accountViewModel = accountViewModel,
@@ -111,6 +117,7 @@ private fun JavLibForumApp(
     appStateStore: AppStateStore,
     updateCoordinator: AppUpdateCoordinator,
     feedViewModel: FeedViewModel,
+    catalogViewModel: CatalogViewModel,
     topicViewModel: TopicViewModel,
     pmViewModel: PmViewModel,
     accountViewModel: AccountViewModel,
@@ -118,6 +125,7 @@ private fun JavLibForumApp(
 ) {
     val sessionState by appStateStore.state.collectAsStateWithLifecycle()
     val feedState by feedViewModel.uiState.collectAsStateWithLifecycle()
+    val catalogState by catalogViewModel.uiState.collectAsStateWithLifecycle()
     val topicState by topicViewModel.uiState.collectAsStateWithLifecycle()
     val pmState by pmViewModel.uiState.collectAsStateWithLifecycle()
     val accountState by accountViewModel.uiState.collectAsStateWithLifecycle()
@@ -131,13 +139,22 @@ private fun JavLibForumApp(
 
     LaunchedEffect(Unit) {
         appStateStore.refreshEvents.collect { event ->
-            if (event.siteChanged) feedViewModel.resetForSiteChange()
+            if (event.siteChanged) {
+                feedViewModel.resetForSiteChange()
+                catalogViewModel.resetForSiteChange()
+            }
             if (event.refreshFeedOrTopic) {
                 if (topicViewModel.uiState.value.openTopicDetail != null) {
                     topicViewModel.refreshCurrentTopic()
                     if (event.siteChanged) feedViewModel.refreshFeedForSession()
                 } else {
                     feedViewModel.refreshFeedForSession()
+                }
+                val catNow = catalogViewModel.uiState.value
+                if (feedViewModel.uiState.value.activeTab == MainTab.CATALOG ||
+                    catNow.overlayStack.isNotEmpty()
+                ) {
+                    catalogViewModel.refreshActiveForSession()
                 }
             }
             if (event.refreshPm) {
@@ -166,13 +183,15 @@ private fun JavLibForumApp(
     val activeUserProfile = userProfileState.activeUsername
     val socialPage = accountState.activeSocialPage
     val openDetail = topicState.openTopicDetail
+    val catalogTopOverlay = catalogState.topOverlay
 
-    // Back gesture handling in reverse Z-stack order
+    // Back gesture handling in reverse Z-stack order (Layer 3.6 catalog overlays sit above Layer 3.5 profile)
     BackHandler(
         enabled = webTask != null ||
             pmTarget != null ||
             pmDetail != null ||
             feedState.showComposeTopic ||
+            catalogTopOverlay != null ||
             activeUserProfile != null ||
             openDetail != null ||
             socialPage != null
@@ -182,6 +201,7 @@ private fun JavLibForumApp(
             pmTarget != null -> pmViewModel.closePmModal()
             pmDetail != null -> pmViewModel.closePmDetail()
             feedState.showComposeTopic -> feedViewModel.closeComposeTopic()
+            catalogTopOverlay != null -> catalogViewModel.closeTopOverlay()
             activeUserProfile != null -> userProfileViewModel.closeProfile()
             openDetail != null -> topicViewModel.closeTopic()
             socialPage != null -> accountViewModel.closeSocialPage()
@@ -202,10 +222,12 @@ private fun JavLibForumApp(
                     unreadPmCount = sessionState.unreadPmCount,
                     onSelect = { tab ->
                         userProfileViewModel.closeProfile()
+                        catalogViewModel.closeAllOverlays()
                         topicViewModel.closeAllTopics()
                         accountViewModel.closeSocialPage()
                         feedViewModel.selectTab(tab)
                         when (tab) {
+                            MainTab.CATALOG -> catalogViewModel.ensureInitialLoad()
                             MainTab.PM -> pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox)
                             MainTab.ACCOUNT -> appStateStore.loadAccountProfile()
                             else -> Unit
@@ -223,10 +245,12 @@ private fun JavLibForumApp(
                     MainTabContent(
                         activeTab = feedState.activeTab,
                         feedState = feedState,
+                        catalogState = catalogState,
                         pmState = pmState,
                         sessionState = sessionState,
                         updateCoordinator = updateCoordinator,
                         feedViewModel = feedViewModel,
+                        catalogViewModel = catalogViewModel,
                         pmViewModel = pmViewModel,
                         appStateStore = appStateStore,
                         onOpenAuthorProfile = { username -> userProfileViewModel.openUserProfile(username) },
@@ -291,6 +315,9 @@ private fun JavLibForumApp(
                 onOpenBoard = { boardId, page ->
                     feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
                 },
+                onOpenVideo = { videoId ->
+                    catalogViewModel.openVideo(videoId = videoId)
+                },
                 onPmUser = { author -> pmViewModel.openPmModal(author) },
                 onCopyFeedback = { msg -> appStateStore.showSnack(msg) },
                 onTopicDeleted = feedViewModel::refreshAfterTopicDeleted
@@ -320,6 +347,32 @@ private fun JavLibForumApp(
                     appStateStore.openInAppWebView(title = title, relativeOrFullUrl = url)
                 }
             )
+        }
+
+        // Layer 3.6: Catalog Sub-list & Video Detail overlays (interleaved by topOverlay)
+        when (catalogTopOverlay) {
+            CatalogOverlayKind.SUB_LIST -> catalogState.activeSubList?.let { sub ->
+                CatalogSubListLayer(
+                    state = sub,
+                    textOnlyMode = sessionState.textOnlyMode,
+                    catalogViewModel = catalogViewModel,
+                    onOpenVerify = { appStateStore.openCloudflareWebView() }
+                )
+            }
+            CatalogOverlayKind.VIDEO -> catalogState.activeVideoDetail?.let { detailState ->
+                VideoDetailLayer(
+                    state = detailState,
+                    textOnlyMode = sessionState.textOnlyMode,
+                    httpClient = appStateStore.repository.httpClient,
+                    catalogViewModel = catalogViewModel,
+                    onOpenWebView = { title, url ->
+                        appStateStore.openInAppWebView(title = title, relativeOrFullUrl = url)
+                    },
+                    onOpenVerify = { appStateStore.openCloudflareWebView() },
+                    onFeedback = { msg -> appStateStore.showSnack(msg) }
+                )
+            }
+            null -> Unit
         }
 
         // Layer 4: Compose Topic / PM Detail / PM Compose Modal

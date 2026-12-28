@@ -441,7 +441,7 @@ object ForumParser {
             .trim()
     }
 
-    private fun stripBbcode(text: String): String {
+    internal fun stripBbcode(text: String): String {
         return cleanInlineBbcode(
             text
                 .replace(BBCODE_QUOTE_STRIP_REGEX, "")

@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class MainTab { FORUM, SAVED, PM, ACCOUNT }
+enum class MainTab { FORUM, CATALOG, SAVED, PM, ACCOUNT }
 enum class SocialSubPage { FAV_USERS, SIGNATURE, BLACKLIST, COMMENTED }
 
 data class FeedUiState(

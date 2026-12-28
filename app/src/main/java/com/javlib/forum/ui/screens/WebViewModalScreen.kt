@@ -227,6 +227,7 @@ fun WebViewModalScreen(
                         settings.allowContentAccess = false
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.setSupportZoom(true)
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
                         settings.userAgentString = if (isMirrorTask) {
@@ -356,6 +357,27 @@ fun WebViewModalScreen(
                                     runtimeUa = if (isMirrorTask) view?.settings?.userAgentString else null
                                 )
 
+                                if (ImageRequestPolicy.isMirrorHost(loadedUrl, sessionStore.mirrorHost)) {
+                                    val viewportFixJs = """
+                                        (function() {
+                                          var head = document.head || document.documentElement;
+                                          if (head && !document.querySelector('meta[name="viewport"]')) {
+                                            var meta = document.createElement('meta');
+                                            meta.name = 'viewport';
+                                            meta.content = 'width=1024';
+                                            head.appendChild(meta);
+                                          }
+                                          if (head && !document.getElementById('javlib-mobile-fit')) {
+                                            var style = document.createElement('style');
+                                            style.id = 'javlib-mobile-fit';
+                                            style.textContent = 'html, body { max-width: 100%; overflow-x: auto; } table.over18, div.warning, #over18 { max-width: 96vw !important; box-sizing: border-box !important; overflow-x: auto !important; }';
+                                            head.appendChild(style);
+                                          }
+                                        })();
+                                    """.trimIndent()
+                                    view?.evaluateJavascript(viewportFixJs, null)
+                                }
+
                                 val js = task.autoFillJs
                                 if (!js.isNullOrBlank() && !injected) {
                                     injected = true
@@ -407,6 +429,10 @@ fun WebViewModalScreen(
                             }
                         }
 
+                        if (isMirrorTask) {
+                            cm.setCookie(sessionStore.baseOrigin, "over18=18; Path=/")
+                            cm.flush()
+                        }
                         val initialReferer = ImageRequestPolicy.refererForUrl(
                             url = task.url,
                             mirrorHost = sessionStore.mirrorHost,

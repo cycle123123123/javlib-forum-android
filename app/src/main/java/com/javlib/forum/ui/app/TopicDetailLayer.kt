@@ -2,6 +2,7 @@ package com.javlib.forum.ui.app
 
 import androidx.compose.runtime.Composable
 import com.javlib.forum.data.model.TopicDetailPage
+import com.javlib.forum.data.network.CatalogParser
 import com.javlib.forum.data.network.ForumLinkTarget
 import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.ui.screens.TopicDetailScreen
@@ -25,6 +26,7 @@ fun TopicDetailLayer(
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenWebEdit: (postId: String) -> Unit,
     onOpenBoard: (boardId: Int, page: Int) -> Unit,
+    onOpenVideo: (videoId: String) -> Unit = {},
     onPmUser: (String) -> Unit,
     onCopyFeedback: (String) -> Unit,
     onTopicDeleted: (boardId: Int) -> Unit
@@ -83,7 +85,12 @@ fun TopicDetailLayer(
                         onOpenBoard(target.boardId, target.page)
                     }
                     null -> {
-                        onOpenWebView("查看链接", url)
+                        val videoId = CatalogParser.parseVideoLink(url)
+                        if (videoId != null) {
+                            onOpenVideo(videoId)
+                        } else {
+                            onOpenWebView("查看链接", url)
+                        }
                     }
                 }
             },

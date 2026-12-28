@@ -4,15 +4,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.javlib.forum.ui.theme.IosColors
@@ -27,6 +31,12 @@ internal fun JumpPageDialog(
     onDismiss: () -> Unit,
     onLoadPage: (Int) -> Unit
 ) {
+    val performJump = {
+        val target = jumpInput.toIntOrNull()?.coerceIn(1, totalPages) ?: currentPage
+        onDismiss()
+        onLoadPage(target)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = IosColors.Surface,
@@ -42,7 +52,15 @@ internal fun JumpPageDialog(
                     value = jumpInput,
                     onValueChange = { value -> onInputChange(value.filter { it.isDigit() }) },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = LocalTextStyle.current.copy(
+                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { performJump() }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -66,13 +84,7 @@ internal fun JumpPageDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val target = jumpInput.toIntOrNull()?.coerceIn(1, totalPages) ?: currentPage
-                    onDismiss()
-                    onLoadPage(target)
-                }
-            ) {
+            TextButton(onClick = performJump) {
                 Text("跳转", color = IosColors.Blue, fontWeight = FontWeight.SemiBold)
             }
         },

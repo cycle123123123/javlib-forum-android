@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -33,11 +34,14 @@ import com.javlib.forum.data.session.AppStateStore
 import com.javlib.forum.data.session.isAccountAuthMirrorUrl
 import com.javlib.forum.data.update.AppUpdateCoordinator
 import com.javlib.forum.ui.screens.AccountScreen
+import com.javlib.forum.ui.screens.CatalogScreen
 import com.javlib.forum.ui.screens.ForumFeedScreen
 import com.javlib.forum.ui.screens.LibraryScreen
 import com.javlib.forum.ui.screens.PmScreen
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosHairline
+import com.javlib.forum.ui.viewmodel.CatalogUiState
+import com.javlib.forum.ui.viewmodel.CatalogViewModel
 import com.javlib.forum.ui.viewmodel.FeedUiState
 import com.javlib.forum.ui.viewmodel.FeedViewModel
 import com.javlib.forum.ui.viewmodel.MainTab
@@ -49,10 +53,12 @@ import com.javlib.forum.ui.viewmodel.SocialSubPage
 fun MainTabContent(
     activeTab: MainTab,
     feedState: FeedUiState,
+    catalogState: CatalogUiState,
     pmState: PmUiState,
     sessionState: AppSessionState,
     updateCoordinator: AppUpdateCoordinator,
     feedViewModel: FeedViewModel,
+    catalogViewModel: CatalogViewModel,
     pmViewModel: PmViewModel,
     appStateStore: AppStateStore,
     onOpenAuthorProfile: (String) -> Unit,
@@ -83,6 +89,36 @@ fun MainTabContent(
             },
             onLoadPage = { page -> feedViewModel.loadBoardTopics(feedState.activeBoardId, page) },
             onOpenCompose = { feedViewModel.openComposeTopic() },
+            onOpenVerify = { appStateStore.openCloudflareWebView() }
+        )
+
+        MainTab.CATALOG -> CatalogScreen(
+            state = catalogState,
+            textOnlyMode = sessionState.textOnlyMode,
+            onSelectSection = { catalogViewModel.selectSection(it) },
+            onSelectMode = { catalogViewModel.selectSectionMode(it) },
+            onLoadPage = { catalogViewModel.loadSectionPage(it) },
+            onRefresh = { catalogViewModel.refreshActiveSection() },
+            onSelectStarPrefix = { catalogViewModel.selectStarPrefix(it) },
+            onSearchTypeChange = { catalogViewModel.updateSearchType(it) },
+            onSearchKeywordChange = { catalogViewModel.updateSearchKeyword(it) },
+            onSearchSubmit = { catalogViewModel.submitSearch() },
+            onSelectSearchHistory = { kw -> catalogViewModel.searchFromHistory(kw) },
+            onClearSearchHistory = { catalogViewModel.clearSearchHistory() },
+            onOpenWebSearch = {
+                appStateStore.openInAppWebView(
+                    title = "网页进阶搜索",
+                    relativeOrFullUrl = "search.php"
+                )
+            },
+            onOpenSubList = { target -> catalogViewModel.openSubList(target) },
+            onOpenVideo = { video ->
+                catalogViewModel.openVideo(
+                    videoId = video.videoId,
+                    initialCode = video.code,
+                    initialTitle = video.title
+                )
+            },
             onOpenVerify = { appStateStore.openCloudflareWebView() }
         )
 
@@ -157,6 +193,7 @@ fun IosBottomTabBar(
 ) {
     val tabs = listOf(
         TabItem(MainTab.FORUM, "论坛", Icons.Rounded.Forum),
+        TabItem(MainTab.CATALOG, "影片", Icons.Rounded.Movie),
         TabItem(MainTab.SAVED, "收藏", Icons.Rounded.BookmarkBorder),
         TabItem(MainTab.PM, "私信", Icons.Rounded.MailOutline),
         TabItem(MainTab.ACCOUNT, "我的", Icons.Rounded.PersonOutline)

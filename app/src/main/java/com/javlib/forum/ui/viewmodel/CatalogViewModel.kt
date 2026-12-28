@@ -1,0 +1,646 @@
+package com.javlib.forum.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.javlib.forum.JavLibApplication
+import com.javlib.forum.data.model.CatalogListTarget
+import com.javlib.forum.data.model.CatalogSearchType
+import com.javlib.forum.data.model.CatalogSection
+import com.javlib.forum.data.model.GenreGroup
+import com.javlib.forum.data.model.StarListPage
+import com.javlib.forum.data.model.VideoDetail
+import com.javlib.forum.data.model.VideoListPage
+import com.javlib.forum.data.model.VideoSearchResult
+import com.javlib.forum.data.network.CloudflareChallengeException
+import com.javlib.forum.data.network.LoginRequiredException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+
+enum class CatalogOverlayKind {
+    SUB_LIST,
+    VIDEO
+}
+
+data class CatalogSubListState(
+    val target: CatalogListTarget,
+    val mode: Int = 1,
+    val page: VideoListPage? = null,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val isCloudflareError: Boolean = false
+)
+
+data class VideoDetailState(
+    val videoId: String,
+    val initialTitle: String = "",
+    val initialCode: String = "",
+    val detail: VideoDetail? = null,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val isCloudflareError: Boolean = false
+)
+
+data class CatalogUiState(
+    val activeSection: CatalogSection = CatalogSection.NEW_RELEASE,
+    val sectionMode: Int = 1,
+    val videoListPage: VideoListPage? = null,
+    val genreGroups: List<GenreGroup> = emptyList(),
+    val starRankingPage: StarListPage? = null,
+    val starPrefix: String = "A",
+    val starDirectoryPage: StarListPage? = null,
+    val searchType: CatalogSearchType = CatalogSearchType.BY_ID,
+    val searchKeyword: String = "",
+    val searchHistory: List<String> = emptyList(),
+    val isLoadingMain: Boolean = false,
+    val mainError: String? = null,
+    val mainIsCloudflareError: Boolean = false,
+    val subListStack: List<CatalogSubListState> = emptyList(),
+    val videoDetailStack: List<VideoDetailState> = emptyList(),
+    val overlayStack: List<CatalogOverlayKind> = emptyList(),
+    val hasLoadedInitial: Boolean = false
+) {
+    val activeSubList: CatalogSubListState? get() = subListStack.lastOrNull()
+    val activeVideoDetail: VideoDetailState? get() = videoDetailStack.lastOrNull()
+    val topOverlay: CatalogOverlayKind? get() = overlayStack.lastOrNull()
+}
+
+internal fun CatalogUiState.pushSubListState(entry: CatalogSubListState): CatalogUiState = copy(
+    subListStack = subListStack + entry,
+    overlayStack = overlayStack + CatalogOverlayKind.SUB_LIST
+)
+
+internal fun CatalogUiState.pushVideoDetailState(entry: VideoDetailState): CatalogUiState = copy(
+    videoDetailStack = videoDetailStack + entry,
+    overlayStack = overlayStack + CatalogOverlayKind.VIDEO
+)
+
+internal fun CatalogUiState.popTopOverlay(): CatalogUiState {
+    val top = overlayStack.lastOrNull() ?: return this
+    return when (top) {
+        CatalogOverlayKind.SUB_LIST -> copy(
+            subListStack = subListStack.dropLast(1),
+            overlayStack = overlayStack.dropLast(1)
+        )
+        CatalogOverlayKind.VIDEO -> copy(
+            videoDetailStack = videoDetailStack.dropLast(1),
+            overlayStack = overlayStack.dropLast(1)
+        )
+    }
+}
+
+internal fun CatalogUiState.replaceDirectDetail(detail: VideoDetail): CatalogUiState {
+    // Only replace when the top overlay is still the pending search SUB_LIST.
+    if (overlayStack.lastOrNull() != CatalogOverlayKind.SUB_LIST || subListStack.isEmpty()) {
+        return this
+    }
+    return copy(
+        subListStack = subListStack.dropLast(1),
+        overlayStack = overlayStack.dropLast(1)
+    ).pushVideoDetailState(
+        VideoDetailState(
+            videoId = detail.videoId,
+            initialTitle = detail.title,
+            initialCode = detail.code,
+            detail = detail,
+            isLoading = false,
+            error = null,
+            isCloudflareError = false
+        )
+    )
+}
+
+internal fun CatalogUiState.withSearchHistoryAdded(keyword: String, maxItems: Int = 10): CatalogUiState {
+    val clean = keyword.trim()
+    if (clean.isEmpty()) return this
+    val next = listOf(clean) + searchHistory.filterNot { it.equals(clean, ignoreCase = true) }
+    return copy(searchHistory = next.take(maxItems))
+}
+
+internal fun CatalogUiState.forNewSite(): CatalogUiState = CatalogUiState(
+    activeSection = activeSection,
+    searchType = searchType,
+    starPrefix = starPrefix,
+    searchHistory = searchHistory
+)
+
+class CatalogViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as JavLibApplication
+    private val catalogRepo = app.catalogRepository
+    private val appStateStore = app.appStateStore
+
+    private val _uiState = MutableStateFlow(CatalogUiState())
+    val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
+
+    private val mainGen = AtomicLong(0L)
+    private val subListGen = AtomicLong(0L)
+    private val detailGen = AtomicLong(0L)
+
+    private var mainJob: Job? = null
+    private var subListJob: Job? = null
+    private var detailJob: Job? = null
+
+    fun ensureInitialLoad() {
+        val current = _uiState.value
+        if (!current.hasLoadedInitial && !current.isLoadingMain) {
+            loadActiveSection(page = 1, forceRefresh = false)
+        }
+    }
+
+    fun selectSection(section: CatalogSection) {
+        val current = _uiState.value
+        if (current.activeSection == section && current.hasLoadedInitial && !current.isLoadingMain && current.mainError == null) {
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeSection = section,
+                sectionMode = 1,
+                videoListPage = if (section.hasModeToggle) null else it.videoListPage,
+                starRankingPage = if (section == CatalogSection.STAR_RANKING) null else it.starRankingPage,
+                starDirectoryPage = if (section == CatalogSection.STAR_DIRECTORY) null else it.starDirectoryPage,
+                mainError = null,
+                mainIsCloudflareError = false
+            )
+        }
+        if (section == CatalogSection.ADVANCED_SEARCH) {
+            mainJob?.cancel()
+            mainGen.incrementAndGet()
+            _uiState.update { it.copy(isLoadingMain = false, hasLoadedInitial = true) }
+            return
+        }
+        loadActiveSection(page = 1, forceRefresh = false)
+    }
+
+    fun selectSectionMode(mode: Int) {
+        val current = _uiState.value
+        if (!current.activeSection.hasModeToggle || current.sectionMode == mode) return
+        _uiState.update {
+            it.copy(
+                sectionMode = mode,
+                videoListPage = null,
+                mainError = null,
+                mainIsCloudflareError = false
+            )
+        }
+        loadActiveSection(page = 1, forceRefresh = true)
+    }
+
+    fun loadSectionPage(page: Int) {
+        loadActiveSection(page = page.coerceAtLeast(1), forceRefresh = true)
+    }
+
+    fun refreshActiveSection() {
+        val current = _uiState.value
+        val page = when (current.activeSection) {
+            CatalogSection.STAR_RANKING -> current.starRankingPage?.currentPage ?: 1
+            CatalogSection.STAR_DIRECTORY -> current.starDirectoryPage?.currentPage ?: 1
+            CatalogSection.GENRES, CatalogSection.ADVANCED_SEARCH -> 1
+            else -> current.videoListPage?.currentPage ?: 1
+        }
+        loadActiveSection(page = page, forceRefresh = true)
+    }
+
+    fun selectStarPrefix(prefix: String) {
+        val normalized = prefix.trim().uppercase().take(1).ifEmpty { "A" }
+        _uiState.update {
+            it.copy(
+                starPrefix = normalized,
+                starDirectoryPage = null,
+                mainError = null,
+                mainIsCloudflareError = false
+            )
+        }
+        loadActiveSection(page = 1, forceRefresh = true)
+    }
+
+    fun updateSearchType(type: CatalogSearchType) {
+        _uiState.update { it.copy(searchType = type) }
+    }
+
+    fun updateSearchKeyword(keyword: String) {
+        _uiState.update { it.copy(searchKeyword = keyword) }
+    }
+
+    fun submitSearch() {
+        val current = _uiState.value
+        val kw = current.searchKeyword.trim()
+        if (kw.isEmpty()) {
+            appStateStore.showSnack("请输入识别码或关键词")
+            return
+        }
+        _uiState.update { it.withSearchHistoryAdded(kw) }
+        openSubList(CatalogListTarget.Search(current.searchType, kw))
+    }
+
+    fun searchFromHistory(keyword: String) {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return
+        _uiState.update {
+            it.copy(searchKeyword = kw).withSearchHistoryAdded(kw)
+        }
+        openSubList(CatalogListTarget.Search(_uiState.value.searchType, kw))
+    }
+
+    fun clearSearchHistory() {
+        _uiState.update { it.copy(searchHistory = emptyList()) }
+    }
+
+    fun loadActiveSection(page: Int = 1, forceRefresh: Boolean = false) {
+        val current = _uiState.value
+        val section = current.activeSection
+        if (section == CatalogSection.ADVANCED_SEARCH) return
+        if (section == CatalogSection.GENRES && !forceRefresh && current.genreGroups.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isLoadingMain = false,
+                    mainError = null,
+                    mainIsCloudflareError = false,
+                    hasLoadedInitial = true
+                )
+            }
+            return
+        }
+
+        mainJob?.cancel()
+        val gen = mainGen.incrementAndGet()
+        val mode = current.sectionMode
+        val prefix = current.starPrefix
+
+        _uiState.update { it.copy(isLoadingMain = true, mainError = null, mainIsCloudflareError = false) }
+        mainJob = viewModelScope.launch {
+            try {
+                when (section) {
+                    CatalogSection.GENRES -> {
+                        val groups = catalogRepo.fetchGenres(forceRefresh = forceRefresh)
+                        if (mainGen.get() == gen) {
+                            _uiState.update {
+                                it.copy(
+                                    genreGroups = groups,
+                                    isLoadingMain = false,
+                                    mainError = null,
+                                    mainIsCloudflareError = false,
+                                    hasLoadedInitial = true
+                                )
+                            }
+                        }
+                    }
+                    CatalogSection.STAR_RANKING -> {
+                        val result = catalogRepo.fetchStarRanking(page = page)
+                        if (mainGen.get() == gen) {
+                            _uiState.update {
+                                it.copy(
+                                    starRankingPage = result,
+                                    isLoadingMain = false,
+                                    mainError = null,
+                                    mainIsCloudflareError = false,
+                                    hasLoadedInitial = true
+                                )
+                            }
+                        }
+                    }
+                    CatalogSection.STAR_DIRECTORY -> {
+                        val result = catalogRepo.fetchStarDirectory(prefix = prefix, page = page)
+                        if (mainGen.get() == gen) {
+                            _uiState.update {
+                                it.copy(
+                                    starDirectoryPage = result,
+                                    isLoadingMain = false,
+                                    mainError = null,
+                                    mainIsCloudflareError = false,
+                                    hasLoadedInitial = true
+                                )
+                            }
+                        }
+                    }
+                    CatalogSection.ADVANCED_SEARCH -> Unit
+                    else -> {
+                        val result = catalogRepo.fetchSectionVideos(section = section, mode = mode, page = page)
+                        if (mainGen.get() == gen) {
+                            _uiState.update {
+                                it.copy(
+                                    videoListPage = result,
+                                    isLoadingMain = false,
+                                    mainError = null,
+                                    mainIsCloudflareError = false,
+                                    hasLoadedInitial = true
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (mainGen.get() == gen) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingMain = false,
+                            mainError = e.message ?: "需要完成安全验证",
+                            mainIsCloudflareError = true
+                        )
+                    }
+                    appStateStore.openCloudflareWebView(e.targetUrl)
+                }
+            } catch (e: LoginRequiredException) {
+                if (mainGen.get() == gen) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingMain = false,
+                            mainError = e.message ?: "请先登录",
+                            mainIsCloudflareError = false
+                        )
+                    }
+                    appStateStore.openLoginWebView()
+                }
+            } catch (e: Exception) {
+                if (mainGen.get() == gen) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingMain = false,
+                            mainError = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "加载失败，请重试",
+                            mainIsCloudflareError = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openSubList(target: CatalogListTarget) {
+        val entry = CatalogSubListState(
+            target = target,
+            mode = 1,
+            page = null,
+            isLoading = true,
+            error = null,
+            isCloudflareError = false
+        )
+        _uiState.update { it.pushSubListState(entry) }
+        loadTopSubList(page = 1, mode = 1, clearPage = false)
+    }
+
+    fun loadSubListPage(page: Int) {
+        val top = _uiState.value.activeSubList ?: return
+        loadTopSubList(page = page.coerceAtLeast(1), mode = top.mode, clearPage = false)
+    }
+
+    fun selectSubListMode(mode: Int) {
+        val top = _uiState.value.activeSubList ?: return
+        if (!top.target.supportsMode || top.mode == mode) return
+        loadTopSubList(page = 1, mode = mode, clearPage = true)
+    }
+
+    fun refreshSubList() {
+        val top = _uiState.value.activeSubList ?: return
+        loadTopSubList(page = top.page?.currentPage ?: 1, mode = top.mode, clearPage = false)
+    }
+
+    private fun updateTopSubList(transform: (CatalogSubListState) -> CatalogSubListState) {
+        _uiState.update { state ->
+            if (state.subListStack.isEmpty()) return@update state
+            val updated = state.subListStack.toMutableList()
+            val lastIdx = updated.lastIndex
+            updated[lastIdx] = transform(updated[lastIdx])
+            state.copy(subListStack = updated)
+        }
+    }
+
+    private fun isExpectedSubListOnTop(expectedDepth: Int): Boolean {
+        val s = _uiState.value
+        return s.topOverlay == CatalogOverlayKind.SUB_LIST && s.subListStack.size == expectedDepth
+    }
+
+    private fun loadTopSubList(page: Int, mode: Int, clearPage: Boolean) {
+        val target = _uiState.value.activeSubList?.target ?: return
+        val expectedDepth = _uiState.value.subListStack.size
+        subListJob?.cancel()
+        val gen = subListGen.incrementAndGet()
+
+        updateTopSubList {
+            it.copy(
+                mode = mode,
+                page = if (clearPage) null else it.page,
+                isLoading = true,
+                error = null,
+                isCloudflareError = false
+            )
+        }
+        subListJob = viewModelScope.launch {
+            try {
+                when (val result = catalogRepo.fetchTargetVideos(target = target, mode = mode, page = page)) {
+                    is VideoSearchResult.DirectDetail -> {
+                        if (subListGen.get() == gen && isExpectedSubListOnTop(expectedDepth)) {
+                            _uiState.update { it.replaceDirectDetail(result.detail) }
+                        }
+                    }
+                    is VideoSearchResult.ListResult -> {
+                        if (subListGen.get() == gen && isExpectedSubListOnTop(expectedDepth)) {
+                            updateTopSubList {
+                                it.copy(
+                                    mode = mode,
+                                    page = result.page,
+                                    isLoading = false,
+                                    error = null,
+                                    isCloudflareError = false
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (subListGen.get() == gen && isExpectedSubListOnTop(expectedDepth)) {
+                    updateTopSubList {
+                        it.copy(
+                            isLoading = false,
+                            error = e.message ?: "需要完成安全验证",
+                            isCloudflareError = true
+                        )
+                    }
+                    appStateStore.openCloudflareWebView(e.targetUrl)
+                }
+            } catch (e: LoginRequiredException) {
+                if (subListGen.get() == gen && isExpectedSubListOnTop(expectedDepth)) {
+                    updateTopSubList {
+                        it.copy(
+                            isLoading = false,
+                            error = e.message ?: "请先登录",
+                            isCloudflareError = false
+                        )
+                    }
+                    appStateStore.openLoginWebView()
+                }
+            } catch (e: Exception) {
+                if (subListGen.get() == gen && isExpectedSubListOnTop(expectedDepth)) {
+                    updateTopSubList {
+                        it.copy(
+                            isLoading = false,
+                            error = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "加载失败，请重试",
+                            isCloudflareError = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openVideo(videoId: String, initialCode: String = "", initialTitle: String = "") {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        // Cancel any pending sub-list fetch so a late DirectDetail cannot hijack the newly opened VideoDetail.
+        subListJob?.cancel()
+        subListGen.incrementAndGet()
+        val entry = VideoDetailState(
+            videoId = cleanId,
+            initialCode = initialCode,
+            initialTitle = initialTitle,
+            detail = null,
+            isLoading = true,
+            error = null,
+            isCloudflareError = false
+        )
+        _uiState.update { it.pushVideoDetailState(entry) }
+        loadTopVideoDetail()
+    }
+
+    fun refreshCurrentVideo() {
+        if (_uiState.value.activeVideoDetail == null) return
+        loadTopVideoDetail()
+    }
+
+    private fun updateTopVideoDetail(transform: (VideoDetailState) -> VideoDetailState) {
+        _uiState.update { state ->
+            if (state.videoDetailStack.isEmpty()) return@update state
+            val updated = state.videoDetailStack.toMutableList()
+            val lastIdx = updated.lastIndex
+            updated[lastIdx] = transform(updated[lastIdx])
+            state.copy(videoDetailStack = updated)
+        }
+    }
+
+    private fun isExpectedVideoOnTop(expectedDepth: Int): Boolean {
+        val s = _uiState.value
+        return s.topOverlay == CatalogOverlayKind.VIDEO && s.videoDetailStack.size == expectedDepth
+    }
+
+    private fun loadTopVideoDetail() {
+        val top = _uiState.value.activeVideoDetail ?: return
+        val expectedDepth = _uiState.value.videoDetailStack.size
+        detailJob?.cancel()
+        val gen = detailGen.incrementAndGet()
+
+        updateTopVideoDetail { it.copy(isLoading = true, error = null, isCloudflareError = false) }
+        detailJob = viewModelScope.launch {
+            try {
+                val detail = catalogRepo.fetchVideoDetail(top.videoId)
+                if (detailGen.get() == gen && isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail {
+                        it.copy(
+                            detail = detail,
+                            initialCode = detail.code.ifBlank { it.initialCode },
+                            initialTitle = detail.title.ifBlank { it.initialTitle },
+                            isLoading = false,
+                            error = null,
+                            isCloudflareError = false
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (detailGen.get() == gen && isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail {
+                        it.copy(
+                            isLoading = false,
+                            error = e.message ?: "需要完成安全验证",
+                            isCloudflareError = true
+                        )
+                    }
+                    appStateStore.openCloudflareWebView(e.targetUrl)
+                }
+            } catch (e: LoginRequiredException) {
+                if (detailGen.get() == gen && isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail {
+                        it.copy(
+                            isLoading = false,
+                            error = e.message ?: "请先登录",
+                            isCloudflareError = false
+                        )
+                    }
+                    appStateStore.openLoginWebView()
+                }
+            } catch (e: Exception) {
+                if (detailGen.get() == gen && isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail {
+                        it.copy(
+                            isLoading = false,
+                            error = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "加载失败，请重试",
+                            isCloudflareError = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeTopOverlay() {
+        val top = _uiState.value.topOverlay ?: return
+        when (top) {
+            CatalogOverlayKind.SUB_LIST -> {
+                subListJob?.cancel()
+                subListGen.incrementAndGet()
+            }
+            CatalogOverlayKind.VIDEO -> {
+                detailJob?.cancel()
+                detailGen.incrementAndGet()
+            }
+        }
+        _uiState.update { it.popTopOverlay() }
+    }
+
+    fun closeAllOverlays() {
+        subListJob?.cancel()
+        subListGen.incrementAndGet()
+        detailJob?.cancel()
+        detailGen.incrementAndGet()
+        _uiState.update {
+            it.copy(
+                subListStack = emptyList(),
+                videoDetailStack = emptyList(),
+                overlayStack = emptyList()
+            )
+        }
+    }
+
+    fun resetForSiteChange() {
+        mainJob?.cancel()
+        subListJob?.cancel()
+        detailJob?.cancel()
+        mainGen.incrementAndGet()
+        subListGen.incrementAndGet()
+        detailGen.incrementAndGet()
+        catalogRepo.onMirrorOrSessionChanged()
+        _uiState.update { it.forNewSite() }
+    }
+
+    fun refreshActiveForSession() {
+        val current = _uiState.value
+        when (current.topOverlay) {
+            CatalogOverlayKind.VIDEO -> refreshCurrentVideo()
+            CatalogOverlayKind.SUB_LIST -> refreshSubList()
+            null -> {
+                if (current.activeSection != CatalogSection.ADVANCED_SEARCH) {
+                    refreshActiveSection()
+                }
+            }
+        }
+    }
+}
