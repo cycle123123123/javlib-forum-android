@@ -70,17 +70,10 @@ fun MainTabContent(
         MainTab.FORUM -> ForumFeedScreen(
             state = feedState,
             mirrorHost = sessionState.mirrorHost,
-            searchHistory = sessionState.searchHistory,
             onSelectBoard = { feedViewModel.selectBoard(it) },
             onSearchChange = { feedViewModel.updateBoardSearch(it) },
             onSearchSubmit = { feedViewModel.submitBoardSearch() },
             onSearchClear = { feedViewModel.clearBoardSearch() },
-            onSelectSearchHistory = { kw ->
-                feedViewModel.updateBoardSearch(kw)
-                feedViewModel.submitBoardSearch()
-            },
-            onRemoveSearchHistory = { kw -> feedViewModel.removeSearchHistoryItem(kw) },
-            onClearSearchHistory = { feedViewModel.clearSearchHistory() },
             onOpenAuthorProfile = onOpenAuthorProfile,
             onRefresh = { feedViewModel.loadBoardTopics(feedState.activeBoardId, 1) },
             onOpenTopic = { topic ->

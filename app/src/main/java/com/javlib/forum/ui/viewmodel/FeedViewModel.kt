@@ -151,20 +151,11 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
             clearBoardSearch()
             return
         }
-        appStateStore.addSearchHistory(q)
         loadBoardTopics(
             boardId = _uiState.value.activeBoardId,
             page = 1,
             titleQuery = q
         )
-    }
-
-    fun removeSearchHistoryItem(query: String) {
-        appStateStore.removeSearchHistoryItem(query)
-    }
-
-    fun clearSearchHistory() {
-        appStateStore.clearSearchHistory()
     }
 
     fun loadBoardTopics(

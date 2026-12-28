@@ -59,14 +59,10 @@ import com.javlib.forum.ui.viewmodel.FeedUiState
 fun ForumFeedScreen(
     state: FeedUiState,
     mirrorHost: String,
-    searchHistory: List<String>,
     onSelectBoard: (Int) -> Unit,
     onSearchChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onSearchClear: () -> Unit,
-    onSelectSearchHistory: (String) -> Unit,
-    onRemoveSearchHistory: (String) -> Unit,
-    onClearSearchHistory: () -> Unit,
     onOpenAuthorProfile: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenTopic: (ForumTopic) -> Unit,
@@ -247,43 +243,6 @@ fun ForumFeedScreen(
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
-                }
-                if (searchMode == 0 && searchHistory.isNotEmpty()) {
-                    searchHistory.forEach { kw ->
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(IosColors.Fill)
-                                .clickable { onSelectSearchHistory(kw) }
-                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = kw,
-                                color = IosColors.Label,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "✕",
-                                color = IosColors.Muted,
-                                fontSize = 10.sp,
-                                modifier = Modifier
-                                    .clickable { onRemoveSearchHistory(kw) }
-                                    .padding(horizontal = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "清空",
-                        color = IosColors.Muted,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clickable { onClearSearchHistory() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
                 }
             }
 
