@@ -8,6 +8,7 @@ import com.javlib.forum.data.model.VideoDetail
 import com.javlib.forum.data.model.VideoListPage
 import com.javlib.forum.data.model.VideoSearchResult
 import org.jsoup.nodes.Document
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -32,7 +33,7 @@ class CatalogRepository(
     ): T {
         val url = sessionStore.buildUrl(path)
         val response = webEngine.fetch(url)
-        return response.parsePage(url, loginUrl = null, parse = parse)
+        return response.parsePage(url, loginUrl = sessionStore.buildUrl("myaccount.php"), parse = parse)
     }
 
     private fun enc(value: String): String =
@@ -52,7 +53,7 @@ class CatalogRepository(
         }
         val baseOrigin = sessionStore.baseOrigin
         return readCatalogPage(path) { doc, _ ->
-            CatalogParser.parseVideoList(doc, safePage, baseOrigin)
+            parseCatalogVideoList(doc, safePage, baseOrigin)
         }
     }
 
@@ -83,7 +84,7 @@ class CatalogRepository(
                 )
             } else {
                 VideoSearchResult.ListResult(
-                    CatalogParser.parseVideoList(doc, safePage, baseOrigin)
+                    parseCatalogVideoList(doc, safePage, baseOrigin)
                 )
             }
         }
@@ -95,7 +96,11 @@ class CatalogRepository(
             cachedGenres?.let { return it }
         }
         val groups = readCatalogPage("genres.php") { doc, _ ->
-            CatalogParser.parseGenres(doc)
+            val groups = CatalogParser.parseGenres(doc)
+            if (groups.isEmpty() && doc.selectFirst("#genres, div.genrebox") == null) {
+                throw IOException("无法识别影片分类")
+            }
+            groups
         }
         if (groups.isNotEmpty()) {
             cachedGenresKey = cacheKey
@@ -108,7 +113,11 @@ class CatalogRepository(
         val safePage = page.coerceAtLeast(1)
         val baseOrigin = sessionStore.baseOrigin
         return readCatalogPage("star_mostfav.php?page=$safePage") { doc, _ ->
-            CatalogParser.parseStarRanking(doc, safePage, baseOrigin)
+            val result = CatalogParser.parseStarRanking(doc, safePage, baseOrigin)
+            if (result.items.isEmpty() && doc.selectFirst("div.starbox") == null) {
+                throw IOException("无法识别演员列表")
+            }
+            result
         }
     }
 
@@ -117,14 +126,19 @@ class CatalogRepository(
         val safePage = page.coerceAtLeast(1)
         val baseOrigin = sessionStore.baseOrigin
         return readCatalogPage("star_list.php?prefix=${enc(safePrefix)}&page=$safePage") { doc, _ ->
-            CatalogParser.parseStarDirectory(doc, safePage, baseOrigin)
+            val result = CatalogParser.parseStarDirectory(doc, safePage, baseOrigin)
+            if (result.items.isEmpty() && doc.selectFirst("div.starbox") == null) {
+                throw IOException("无法识别演员列表")
+            }
+            result
         }
     }
 
     suspend fun fetchVideoDetail(videoId: String): VideoDetail {
         val cleanId = videoId.trim()
         val baseOrigin = sessionStore.baseOrigin
-        return readCatalogPage("?v=${enc(cleanId)}") { doc, resp ->
+        return readCatalogPage(videoDetailPath(cleanId)) { doc, resp ->
+            if (!CatalogParser.isVideoDetailPage(doc)) throw IOException("无法识别影片详情")
             CatalogParser.parseVideoDetail(
                 doc = doc,
                 fallbackVideoId = cleanId,
@@ -133,4 +147,14 @@ class CatalogRepository(
             )
         }
     }
+}
+
+internal fun videoDetailPath(videoId: String): String =
+    "?v=${URLEncoder.encode(videoId.trim(), StandardCharsets.UTF_8.name())}"
+
+internal fun parseCatalogVideoList(doc: Document, page: Int, baseOrigin: String): VideoListPage {
+    if (doc.selectFirst("div.videos, #videoitems") == null) {
+        throw IOException("无法识别影片列表")
+    }
+    return CatalogParser.parseVideoList(doc, page, baseOrigin)
 }

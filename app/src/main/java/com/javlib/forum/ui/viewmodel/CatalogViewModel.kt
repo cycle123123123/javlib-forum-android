@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 enum class CatalogOverlayKind {
@@ -34,7 +35,8 @@ data class CatalogSubListState(
     val page: VideoListPage? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
-    val isCloudflareError: Boolean = false
+    val isCloudflareError: Boolean = false,
+    val entryId: String = UUID.randomUUID().toString()
 )
 
 data class VideoDetailState(
@@ -44,7 +46,8 @@ data class VideoDetailState(
     val detail: VideoDetail? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
-    val isCloudflareError: Boolean = false
+    val isCloudflareError: Boolean = false,
+    val entryId: String = UUID.randomUUID().toString()
 )
 
 data class CatalogUiState(
@@ -382,6 +385,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             error = null,
             isCloudflareError = false
         )
+        suspendTopOverlayLoad()
         _uiState.update { it.pushSubListState(entry) }
         loadTopSubList(page = 1, mode = 1, clearPage = false)
     }
@@ -418,6 +422,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun loadTopSubList(page: Int, mode: Int, clearPage: Boolean) {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.SUB_LIST) return
         val target = _uiState.value.activeSubList?.target ?: return
         val expectedDepth = _uiState.value.subListStack.size
         subListJob?.cancel()
@@ -495,9 +500,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     fun openVideo(videoId: String, initialCode: String = "", initialTitle: String = "") {
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return
-        // Cancel any pending sub-list fetch so a late DirectDetail cannot hijack the newly opened VideoDetail.
-        subListJob?.cancel()
-        subListGen.incrementAndGet()
+        suspendTopOverlayLoad()
         val entry = VideoDetailState(
             videoId = cleanId,
             initialCode = initialCode,
@@ -532,6 +535,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun loadTopVideoDetail() {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
         val top = _uiState.value.activeVideoDetail ?: return
         val expectedDepth = _uiState.value.videoDetailStack.size
         detailJob?.cancel()
@@ -591,19 +595,35 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun closeTopOverlay() {
-        val top = _uiState.value.topOverlay ?: return
-        when (top) {
+    private fun suspendTopOverlayLoad() {
+        when (_uiState.value.topOverlay) {
             CatalogOverlayKind.SUB_LIST -> {
-                subListJob?.cancel()
                 subListGen.incrementAndGet()
+                subListJob?.cancel()
+                updateTopSubList { it.copy(isLoading = false) }
             }
             CatalogOverlayKind.VIDEO -> {
-                detailJob?.cancel()
                 detailGen.incrementAndGet()
+                detailJob?.cancel()
+                updateTopVideoDetail { it.copy(isLoading = false) }
             }
+            null -> Unit
         }
+    }
+
+    fun closeTopOverlay() {
+        suspendTopOverlayLoad()
         _uiState.update { it.popTopOverlay() }
+        val restored = _uiState.value
+        when (restored.topOverlay) {
+            CatalogOverlayKind.SUB_LIST -> restored.activeSubList?.let {
+                if (it.page == null && it.error == null) refreshSubList()
+            }
+            CatalogOverlayKind.VIDEO -> restored.activeVideoDetail?.let {
+                if (it.detail == null && it.error == null) refreshCurrentVideo()
+            }
+            null -> Unit
+        }
     }
 
     fun closeAllOverlays() {

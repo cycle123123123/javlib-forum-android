@@ -12,13 +12,40 @@ class CatalogParserTest {
 
     @Test
     fun `parseVideoLink recognizes video detail links and ignores forum links`() {
-        assertEquals("javli777aa", CatalogParser.parseVideoLink("https://www.f101w.com/cn/?v=javli777aa"))
-        assertEquals("javli777aa", CatalogParser.parseVideoLink("./?v=javli777aa"))
-        assertEquals("javli777aa", CatalogParser.parseVideoLink("/cn/?v=javli777aa#comments"))
-        assertEquals("javli777aa", CatalogParser.parseVideoLink("?foo=1&v=javli777aa"))
-        assertNull(CatalogParser.parseVideoLink("https://www.f101w.com/cn/publictopic.php?id=12&v=abc123"))
-        assertNull(CatalogParser.parseVideoLink("https://www.f101w.com/cn/vl_genre.php?g=ab"))
-        assertNull(CatalogParser.parseVideoLink("https://example.com/other"))
+        assertEquals("javli777aa", CatalogParser.parseVideoLink("https://www.f101w.com/cn/?v=javli777aa", "www.f101w.com"))
+        assertEquals("javli777aa", CatalogParser.parseVideoLink("./?v=javli777aa", "www.f101w.com"))
+        assertEquals("javli777aa", CatalogParser.parseVideoLink("/cn/?v=javli777aa#comments", "www.f101w.com"))
+        assertEquals("javli777aa", CatalogParser.parseVideoLink("?foo=1&v=javli777aa", "www.f101w.com"))
+        assertNull(CatalogParser.parseVideoLink("https://www.f101w.com/cn/publictopic.php?id=12&v=abc123", "www.f101w.com"))
+        assertNull(CatalogParser.parseVideoLink("https://www.f101w.com/cn/vl_genre.php?g=ab", "www.f101w.com"))
+        assertNull(CatalogParser.parseVideoLink("https://example.com/other", "www.f101w.com"))
+    }
+
+    @Test
+    fun `external video-like links remain web links while the current and known mirrors are supported`() {
+        assertNull(CatalogParser.parseVideoLink("https://example.com/index.php?v=abc123", "www.f101w.com"))
+        assertNull(CatalogParser.parseVideoLink("//example.com/cn/?v=abc123", "www.f101w.com"))
+        assertNull(CatalogParser.parseVideoLink("https://www.f101w.com.example.com/cn/?v=abc123", "www.f101w.com"))
+        assertEquals("abc123", CatalogParser.parseVideoLink("//www.javlibrary.com/cn/?v=abc123", "www.f101w.com"))
+        assertEquals("abc123", CatalogParser.parseVideoLink("https://my-mirror.example/cn/?v=abc123", "my-mirror.example"))
+    }
+
+    @Test
+    fun `catalog listing distinguishes a recognized empty page from unexpected html`() {
+        val empty = parseCatalogVideoList(Jsoup.parse("<div class=videos></div>"), 1, baseOrigin)
+        assertTrue(empty.items.isEmpty())
+        val badPage = runCatching { parseCatalogVideoList(Jsoup.parse("<p>Temporary error</p>"), 1, baseOrigin) }
+        assertTrue(badPage.exceptionOrNull() is java.io.IOException)
+    }
+
+    @Test
+    fun `logout confirmation rejects logged-in account and unrecognized responses`() {
+        val accountUrl = "$baseOrigin/cn/myaccount.php"
+        requireLogoutConfirmation(Jsoup.parse("<input name=userid><input type=password>"), accountUrl)
+        for (html in listOf("<div id=userinfo>Alice</div>", "<p>Temporary error</p>")) {
+            assertTrue(runCatching { requireLogoutConfirmation(Jsoup.parse(html), accountUrl) }
+                .exceptionOrNull() is java.io.IOException)
+        }
     }
 
     @Test

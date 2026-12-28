@@ -67,6 +67,7 @@ import coil.request.ImageRequest
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.VideoComment
 import com.javlib.forum.data.network.CatalogParser
+import com.javlib.forum.data.network.videoDetailPath
 import com.javlib.forum.ui.screens.topic.FullScreenImageDialog
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
@@ -85,6 +86,7 @@ fun VideoDetailScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSubList: (CatalogListTarget) -> Unit,
+    mirrorHost: String,
     onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenVerify: () -> Unit,
@@ -178,14 +180,8 @@ fun VideoDetailScreen(
                     }
                     val listState = rememberLazyListState()
                     val scope = rememberCoroutineScope()
-                    val hasMetadataRows = detail.releaseDate.isNotBlank() ||
-                        detail.lengthMinutes.isNotBlank() ||
-                        detail.score.isNotBlank() ||
-                        detail.director != null ||
-                        detail.maker != null ||
-                        detail.label != null
-                    val commentsItemIndex = 2 +
-                        (if (hasMetadataRows) 1 else 0) +
+                    // The metadata item is emitted even when it has no rows.
+                    val commentsItemIndex = 4 +
                         (if (detail.previewImages.isNotEmpty()) 1 else 0) +
                         (if (detail.cast.isNotEmpty()) 1 else 0) +
                         (if (detail.genres.isNotEmpty()) 1 else 0)
@@ -380,6 +376,17 @@ fun VideoDetailScreen(
                                     lineHeight = 22.sp
                                 )
                             }
+                        }
+                    }
+
+                    item {
+                        Button(
+                            onClick = { onOpenWebView(headerTitle, videoDetailPath(state.videoId)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
+                        ) {
+                            Text("在网页中评分 / 收藏 / 评论", fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -700,7 +707,7 @@ fun VideoDetailScreen(
                                                                     tag = "URL",
                                                                     styles = linkStyle,
                                                                     linkInteractionListener = {
-                                                                        val targetVideoId = CatalogParser.parseVideoLink(url)
+                                                                        val targetVideoId = CatalogParser.parseVideoLink(url, mirrorHost)
                                                                         if (targetVideoId != null) {
                                                                             onOpenVideo(targetVideoId)
                                                                         } else {

@@ -1,5 +1,6 @@
 package com.javlib.forum.data.network
 
+import com.javlib.forum.data.model.DefaultMirrors
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.NamedRef
 import com.javlib.forum.data.model.PreviewImage
@@ -58,10 +59,17 @@ object CatalogParser {
         return null
     }
 
-    fun parseVideoLink(rawUrl: String): String? {
+    fun parseVideoLink(rawUrl: String, mirrorHost: String): String? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
-        val withoutFragment = trimmed.substringBefore('#')
+        val requestUrl = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        if (requestUrl.startsWith("http://", true) || requestUrl.startsWith("https://", true)) {
+            val host = ImageRequestPolicy.extractHost(requestUrl).removePrefix("www.")
+            if (host.isEmpty() || (host != normalizeMirrorHost(mirrorHost).removePrefix("www.") &&
+                    DefaultMirrors.none { host == it.host.removePrefix("www.") })
+            ) return null
+        }
+        val withoutFragment = requestUrl.substringBefore('#')
         val pathPart = withoutFragment.substringBefore('?')
         val lastSegment = pathPart.substringAfterLast('/')
         if (lastSegment.isNotEmpty() &&

@@ -17,6 +17,7 @@ fun UserProfileLayer(
     onFilterTopicAuthor: (String) -> Unit,
     onOpenTopic: (topicId: Int, page: Int, pushToBackStack: Boolean) -> Unit,
     onOpenBoard: (boardId: Int, page: Int) -> Unit,
+    mirrorHost: String,
     onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, url: String) -> Unit
 ) {
@@ -51,7 +52,7 @@ fun UserProfileLayer(
                         onOpenBoard(target.boardId, target.page)
                     }
                     null -> if (url.isNotBlank()) {
-                        val videoId = CatalogParser.parseVideoLink(url)
+                        val videoId = CatalogParser.parseVideoLink(url, mirrorHost)
                         if (videoId != null) {
                             userProfileViewModel.closeProfile()
                             onOpenVideo(videoId)

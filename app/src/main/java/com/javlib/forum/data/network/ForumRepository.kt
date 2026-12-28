@@ -333,8 +333,13 @@ class ForumRepository(
     }
 
     suspend fun logoutAccount() {
-        runCatching { webEngine.fetch(sessionStore.buildUrl("logout.php")) }
-        runCatching { CookieManager.getInstance().flush() }
+        val logoutUrl = sessionStore.buildUrl("logout.php")
+        val accountUrl = sessionStore.buildUrl("myaccount.php")
+        webEngine.fetch(logoutUrl).parsePage(logoutUrl) { _, _ -> Unit }
+        webEngine.fetch(accountUrl).parsePage(accountUrl) { doc, response ->
+            requireLogoutConfirmation(doc, response.finalUrl)
+        }
+        CookieManager.getInstance().flush()
     }
 
     suspend fun fetchFavUsers(): FavUsersPage {
@@ -588,4 +593,10 @@ internal fun parseSubmitPublicPostResponse(
         page = json.optInt("PAGE", 1),
         postId = json.optString("PID", "")
     )
+}
+
+internal fun requireLogoutConfirmation(doc: Document, finalUrl: String) {
+    if (!ForumParser.isLoginPage(doc, finalUrl)) {
+        throw IOException("未能确认退出登录，请刷新帐号状态后重试")
+    }
 }

@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -380,12 +381,13 @@ internal fun VideoListContent(
 ) {
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
-    LaunchedEffect(resetScrollKey, textOnlyMode) {
-        if (resetScrollKey.isNotEmpty() && page != null) {
-            if (textOnlyMode) {
-                listState.scrollToItem(0)
-            } else {
-                gridState.scrollToItem(0)
+    val scrollKey = "$resetScrollKey/$textOnlyMode"
+    var previousScrollKey by rememberSaveable { mutableStateOf(scrollKey) }
+    LaunchedEffect(scrollKey) {
+        if (scrollKey != previousScrollKey) {
+            previousScrollKey = scrollKey
+            if (page != null) {
+                if (textOnlyMode) listState.scrollToItem(0) else gridState.scrollToItem(0)
             }
         }
     }
@@ -402,7 +404,7 @@ internal fun VideoListContent(
             onRetry = onRetry,
             onVerify = onVerify
         )
-        page != null && page.items.isEmpty() && !isLoading -> CatalogEmptyState("暂无影片数据")
+        page != null && page.items.isEmpty() && !isLoading && error == null -> CatalogEmptyState("暂无影片数据")
         page != null -> Column(modifier = Modifier.fillMaxSize()) {
             if (isLoading) {
                 LinearProgressIndicator(
@@ -832,16 +834,21 @@ private fun StarListContent(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
-    LaunchedEffect(resetScrollKey) {
-        if (page != null) {
-            if (twoColumn) gridState.scrollToItem(0) else listState.scrollToItem(0)
+    val scrollKey = "$resetScrollKey/$twoColumn"
+    var previousScrollKey by rememberSaveable { mutableStateOf(scrollKey) }
+    LaunchedEffect(scrollKey) {
+        if (scrollKey != previousScrollKey) {
+            previousScrollKey = scrollKey
+            if (page != null) {
+                if (twoColumn) gridState.scrollToItem(0) else listState.scrollToItem(0)
+            }
         }
     }
 
     when {
         isLoading && page == null -> CatalogLoadingState()
         error != null && page == null -> CatalogErrorState(error, isCloudflareError, onRetry, onVerify)
-        page != null && page.items.isEmpty() && !isLoading -> CatalogEmptyState("暂无演员数据")
+        page != null && page.items.isEmpty() && !isLoading && error == null -> CatalogEmptyState("暂无演员数据")
         page != null -> Column(modifier = Modifier.fillMaxSize()) {
             if (isLoading) {
                 LinearProgressIndicator(

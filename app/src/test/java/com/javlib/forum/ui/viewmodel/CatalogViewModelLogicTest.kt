@@ -11,6 +11,18 @@ import org.junit.Test
 
 class CatalogViewModelLogicTest {
     @Test
+    fun `same catalog destination gets independent saved UI state and back restores the originating entry`() {
+        val list = CatalogSubListState(target = CatalogListTarget.Genre("g1", "剧情"))
+        val nestedList = CatalogSubListState(target = list.target)
+        val video = VideoDetailState(videoId = "javli001")
+        val state = CatalogUiState().pushSubListState(list).pushVideoDetailState(video).pushSubListState(nestedList)
+
+        assertEquals(3, setOf(list.entryId, video.entryId, nestedList.entryId).size)
+        assertEquals(video.entryId, state.popTopOverlay().activeVideoDetail?.entryId)
+        assertEquals(list.entryId, state.popTopOverlay().popTopOverlay().activeSubList?.entryId)
+    }
+
+    @Test
     fun `interleaved sub-list and video overlay stack pops in LIFO order`() {
         var state = CatalogUiState()
         assertNull(state.topOverlay)

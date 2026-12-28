@@ -429,10 +429,6 @@ fun WebViewModalScreen(
                             }
                         }
 
-                        if (isMirrorTask) {
-                            cm.setCookie(sessionStore.baseOrigin, "over18=18; Path=/")
-                            cm.flush()
-                        }
                         val initialReferer = ImageRequestPolicy.refererForUrl(
                             url = task.url,
                             mirrorHost = sessionStore.mirrorHost,

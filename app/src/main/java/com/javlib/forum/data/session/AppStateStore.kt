@@ -134,6 +134,7 @@ class AppStateStore(
             )
         }
     )
+    private var logoutJob: Job? = null
     private var bookmarkCheckJob: Job? = null
     private val bookmarkCheckGeneration = AtomicLong(0L)
 
@@ -167,17 +168,22 @@ class AppStateStore(
     }
 
     fun logoutAccount() {
-        scope.launch {
-            repository.logoutAccount()
-            repository.onMirrorOrSessionChanged()
-            _state.update {
-                it.copy(
-                    userProfile = UserProfile(loggedIn = false),
-                    accountAuthState = AccountAuthState.LOGGED_OUT,
-                    accountFailureKind = null,
-                    unreadPmCount = 0
-                )
+        if (logoutJob?.isActive == true) return
+        val origin = currentSessionGeneration()
+        logoutJob = scope.launch {
+            try {
+                repository.logoutAccount()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (currentSessionGeneration() == origin) {
+                    showSnack(e.message ?: "未能确认退出登录，请重试")
+                }
+                return@launch
             }
+            if (currentSessionGeneration() != origin) return@launch
+            repository.onMirrorOrSessionChanged()
+            accountCoordinator.applyImmediateLoginProfile(UserProfile(loggedIn = false), clearUnreadBadge = true)
             _refreshEvents.emit(
                 SessionRefreshEvent(
                     refreshFeedOrTopic = true,

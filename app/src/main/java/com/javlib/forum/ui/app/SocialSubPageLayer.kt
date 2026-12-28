@@ -21,6 +21,7 @@ fun SocialSubPageLayer(
     onPmUser: (String) -> Unit,
     onOpenTopic: (topicId: Int, page: Int) -> Unit,
     onOpenBoard: (boardId: Int, page: Int) -> Unit,
+    mirrorHost: String,
     onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, url: String) -> Unit
 ) {
@@ -77,7 +78,7 @@ fun SocialSubPageLayer(
                             onOpenBoard(target.boardId, target.page)
                         }
                         null -> if (item.url.isNotBlank()) {
-                            val videoId = CatalogParser.parseVideoLink(item.url)
+                            val videoId = CatalogParser.parseVideoLink(item.url, mirrorHost)
                             if (videoId != null) {
                                 accountViewModel.closeSocialPage()
                                 onOpenVideo(videoId)

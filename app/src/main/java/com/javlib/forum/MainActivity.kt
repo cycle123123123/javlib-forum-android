@@ -20,8 +20,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,6 +135,12 @@ private fun JavLibForumApp(
     val userProfileState by userProfileViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val saveableStateHolder = rememberSaveableStateHolder()
+    val catalogEntryIds = catalogState.subListStack.map { it.entryId } + catalogState.videoDetailStack.map { it.entryId }
+    var previousCatalogEntryIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(catalogEntryIds) {
+        (previousCatalogEntryIds - catalogEntryIds.toSet()).forEach { saveableStateHolder.removeState(it) }
+        previousCatalogEntryIds = catalogEntryIds
+    }
 
     LaunchedEffect(updateCoordinator) {
         updateCoordinator.checkForUpdatesOnStartup()
@@ -282,6 +291,7 @@ private fun JavLibForumApp(
                     topicViewModel.closeAllTopics()
                     feedViewModel.selectBoard(boardId, switchToForumTab = true, page = page)
                 },
+                mirrorHost = sessionState.mirrorHost,
                 onOpenVideo = { videoId ->
                     catalogViewModel.openVideo(videoId = videoId)
                 },
@@ -318,6 +328,7 @@ private fun JavLibForumApp(
                 onOpenBoard = { boardId, page ->
                     feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
                 },
+                mirrorHost = sessionState.mirrorHost,
                 onOpenVideo = { videoId ->
                     catalogViewModel.openVideo(videoId = videoId)
                 },
@@ -346,6 +357,7 @@ private fun JavLibForumApp(
                     topicViewModel.closeAllTopics()
                     feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
                 },
+                mirrorHost = sessionState.mirrorHost,
                 onOpenVideo = { videoId ->
                     catalogViewModel.openVideo(videoId = videoId)
                 },
@@ -358,29 +370,34 @@ private fun JavLibForumApp(
         // Layer 3.6: Catalog Sub-list & Video Detail overlays (interleaved by topOverlay)
         when (catalogTopOverlay) {
             CatalogOverlayKind.SUB_LIST -> catalogState.activeSubList?.let { sub ->
-                CatalogSubListLayer(
-                    state = sub,
-                    textOnlyMode = sessionState.textOnlyMode,
-                    catalogViewModel = catalogViewModel,
-                    onOpenVerify = { appStateStore.openCloudflareWebView() }
-                )
+                saveableStateHolder.SaveableStateProvider(sub.entryId) {
+                    CatalogSubListLayer(
+                        state = sub,
+                        textOnlyMode = sessionState.textOnlyMode,
+                        catalogViewModel = catalogViewModel,
+                        onOpenVerify = { appStateStore.openCloudflareWebView() }
+                    )
+                }
             }
             CatalogOverlayKind.VIDEO -> catalogState.activeVideoDetail?.let { detailState ->
-                VideoDetailLayer(
-                    state = detailState,
-                    textOnlyMode = sessionState.textOnlyMode,
-                    httpClient = appStateStore.repository.httpClient,
-                    catalogViewModel = catalogViewModel,
-                    onOpenWebView = { title, url ->
-                        appStateStore.openInAppWebView(
-                            title = title,
-                            relativeOrFullUrl = url,
-                            refreshOnClose = url.contains("?v=", ignoreCase = true)
-                        )
-                    },
-                    onOpenVerify = { appStateStore.openCloudflareWebView() },
-                    onFeedback = { msg -> appStateStore.showSnack(msg) }
-                )
+                saveableStateHolder.SaveableStateProvider(detailState.entryId) {
+                    VideoDetailLayer(
+                        state = detailState,
+                        textOnlyMode = sessionState.textOnlyMode,
+                        httpClient = appStateStore.repository.httpClient,
+                        mirrorHost = sessionState.mirrorHost,
+                        catalogViewModel = catalogViewModel,
+                        onOpenWebView = { title, url ->
+                            appStateStore.openInAppWebView(
+                                title = title,
+                                relativeOrFullUrl = url,
+                                refreshOnClose = url.startsWith("?v=")
+                            )
+                        },
+                        onOpenVerify = { appStateStore.openCloudflareWebView() },
+                        onFeedback = { msg -> appStateStore.showSnack(msg) }
+                    )
+                }
             }
             null -> Unit
         }

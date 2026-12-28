@@ -26,6 +26,7 @@ fun TopicDetailLayer(
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenWebEdit: (postId: String) -> Unit,
     onOpenBoard: (boardId: Int, page: Int) -> Unit,
+    mirrorHost: String,
     onOpenVideo: (videoId: String) -> Unit = {},
     onPmUser: (String) -> Unit,
     onCopyFeedback: (String) -> Unit,
@@ -85,7 +86,7 @@ fun TopicDetailLayer(
                         onOpenBoard(target.boardId, target.page)
                     }
                     null -> {
-                        val videoId = CatalogParser.parseVideoLink(url)
+                        val videoId = CatalogParser.parseVideoLink(url, mirrorHost)
                         if (videoId != null) {
                             onOpenVideo(videoId)
                         } else {
