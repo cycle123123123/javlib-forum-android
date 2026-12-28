@@ -2,6 +2,7 @@ package com.javlib.forum.data.network
 
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.NamedRef
+import com.javlib.forum.data.model.PreviewImage
 import com.javlib.forum.data.model.StarItem
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoComment
@@ -202,6 +203,7 @@ object CatalogParser {
 
         val reviews = parseCommentsFromSection(doc.selectFirst("#video_reviews"))
         val comments = parseCommentsFromSection(doc.selectFirst("#video_comments"))
+        val previewImages = parsePreviewImages(doc, baseOrigin)
 
         return VideoDetail(
             videoId = videoId,
@@ -217,8 +219,61 @@ object CatalogParser {
             genres = genres,
             cast = cast,
             reviews = reviews,
-            comments = comments
+            comments = comments,
+            previewImages = previewImages
         )
+    }
+
+    private val dmmThumbRegex = Regex("""(?<!jp)-(\d+)\.(jpg|jpeg|webp|png)$""", RegexOption.IGNORE_CASE)
+    private val directImageExtRegex = Regex("""\.(jpg|jpeg|webp|png)(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
+
+    internal fun upgradeDmmPreviewUrl(url: String): String {
+        val trimmed = url.trim()
+        if (!trimmed.contains("pics.dmm.co.jp", ignoreCase = true)) return trimmed
+        return dmmThumbRegex.replace(trimmed) { m -> "jp-${m.groupValues[1]}.${m.groupValues[2]}" }
+    }
+
+    private fun parsePreviewImages(doc: Document, baseOrigin: String): List<PreviewImage> {
+        val container = doc.selectFirst("div.previewthumbs") ?: return emptyList()
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<PreviewImage>()
+
+        val anchors = container.select("a:not(.btn_videoplayer)")
+        if (anchors.isNotEmpty()) {
+            for (a in anchors) {
+                val img = a.selectFirst("img") ?: continue
+                val rawThumb = img.attr("src")
+                    .ifBlank { img.attr("data-src") }
+                    .ifBlank { img.attr("data-original") }
+                    .ifBlank { img.attr("data-lazy-src") }
+                val thumbUrl = normalizeAssetUrl(rawThumb, baseOrigin)
+                if (thumbUrl.isBlank()) continue
+                val href = a.attr("href").trim()
+                val fullUrl = if (href.isNotBlank() && directImageExtRegex.containsMatchIn(href)) {
+                    normalizeAssetUrl(href, baseOrigin)
+                } else {
+                    upgradeDmmPreviewUrl(thumbUrl)
+                }
+                if (seen.add(fullUrl)) {
+                    result += PreviewImage(thumbUrl = thumbUrl, fullUrl = fullUrl)
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            for (img in container.select("img")) {
+                val rawThumb = img.attr("src")
+                    .ifBlank { img.attr("data-src") }
+                    .ifBlank { img.attr("data-original") }
+                    .ifBlank { img.attr("data-lazy-src") }
+                val thumbUrl = normalizeAssetUrl(rawThumb, baseOrigin)
+                if (thumbUrl.isBlank()) continue
+                val fullUrl = upgradeDmmPreviewUrl(thumbUrl)
+                if (seen.add(fullUrl)) {
+                    result += PreviewImage(thumbUrl = thumbUrl, fullUrl = fullUrl)
+                }
+            }
+        }
+        return result
     }
 
     private fun parseSingleNamedRef(anchor: Element?, paramName: String): NamedRef? {

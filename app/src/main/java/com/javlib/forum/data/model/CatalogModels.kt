@@ -51,6 +51,11 @@ data class VideoComment(
     val score: String = ""
 )
 
+data class PreviewImage(
+    val thumbUrl: String,
+    val fullUrl: String
+)
+
 data class VideoDetail(
     val videoId: String,
     val code: String,
@@ -65,7 +70,8 @@ data class VideoDetail(
     val genres: List<NamedRef>,
     val cast: List<NamedRef>,
     val reviews: List<VideoComment>,
-    val comments: List<VideoComment>
+    val comments: List<VideoComment>,
+    val previewImages: List<PreviewImage> = emptyList()
 )
 
 data class GenreGroup(

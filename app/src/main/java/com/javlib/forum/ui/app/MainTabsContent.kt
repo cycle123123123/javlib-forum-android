@@ -151,16 +151,7 @@ fun MainTabContent(
             onSwitchLanguage = onSwitchLanguage,
             onToggleDarkMode = { enabled -> appStateStore.toggleDarkMode(enabled) },
             onToggleTextOnly = { enabled -> appStateStore.toggleTextOnlyMode(enabled) },
-            onOpenWebPage = { title, url ->
-                appStateStore.openInAppWebView(
-                    title = title,
-                    relativeOrFullUrl = url,
-                    refreshOnClose = isAccountAuthMirrorUrl(
-                        appStateStore.sessionStore.buildUrl(url),
-                        appStateStore.sessionStore.mirrorHost
-                    )
-                )
-            },
+            onLogout = { appStateStore.logoutAccount() },
             updateCoordinator = updateCoordinator
         )
     }

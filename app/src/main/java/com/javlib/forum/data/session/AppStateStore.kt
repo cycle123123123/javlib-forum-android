@@ -166,6 +166,29 @@ class AppStateStore(
         accountCoordinator.loadAccountProfile()
     }
 
+    fun logoutAccount() {
+        scope.launch {
+            repository.logoutAccount()
+            repository.onMirrorOrSessionChanged()
+            _state.update {
+                it.copy(
+                    userProfile = UserProfile(loggedIn = false),
+                    accountAuthState = AccountAuthState.LOGGED_OUT,
+                    accountFailureKind = null,
+                    unreadPmCount = 0
+                )
+            }
+            _refreshEvents.emit(
+                SessionRefreshEvent(
+                    refreshFeedOrTopic = true,
+                    refreshAccount = true,
+                    refreshPm = true
+                )
+            )
+            showSnack("已退出登录")
+        }
+    }
+
     fun setUnreadPmCount(count: Int, expectedSessionGeneration: Long) {
         accountCoordinator.setUnreadPmCount(count, expectedSessionGeneration)
     }

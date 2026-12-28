@@ -332,6 +332,11 @@ class ForumRepository(
         }
     }
 
+    suspend fun logoutAccount() {
+        runCatching { webEngine.fetch(sessionStore.buildUrl("logout.php")) }
+        runCatching { CookieManager.getInstance().flush() }
+    }
+
     suspend fun fetchFavUsers(): FavUsersPage {
         return readPage("mv_favusers.php", requiresLogin = true) { doc, _ ->
             ForumParser.parseFavUsers(doc)

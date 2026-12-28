@@ -281,4 +281,31 @@ class CatalogParserTest {
         assertNull(page.items[0].rank)
         assertNull(page.items[1].rank)
     }
+
+    @Test
+    fun `parseVideoDetail extracts previewthumbs, upgrades DMM urls, skips videoplayer and deduplicates`() {
+        val html = """
+            <html><body>
+              <div id="video_id"><table><tr><td class="text">SSIS-001</td></tr></table></div>
+              <div class="previewthumbs">
+                <a class="btn_videoplayer" href="#player"><img src="//pics.dmm.co.jp/player.jpg" /></a>
+                <a href="https://pics.dmm.co.jp/digital/video/ssis001/ssis001jp-1.jpg">
+                  <img src="//pics.dmm.co.jp/digital/video/ssis001/ssis001-1.jpg" />
+                </a>
+                <a href="https://pics.dmm.co.jp/digital/video/ssis001/ssis001jp-1.jpg">
+                  <img src="//pics.dmm.co.jp/digital/video/ssis001/ssis001-1.jpg" />
+                </a>
+                <a href="javascript:void(0)">
+                  <img data-src="//pics.dmm.co.jp/digital/video/ssis001/ssis001-2.jpg" />
+                </a>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val detail = CatalogParser.parseVideoDetail(Jsoup.parse(html), "javli001", baseOrigin)
+        assertEquals(2, detail.previewImages.size)
+        assertEquals("https://pics.dmm.co.jp/digital/video/ssis001/ssis001-1.jpg", detail.previewImages[0].thumbUrl)
+        assertEquals("https://pics.dmm.co.jp/digital/video/ssis001/ssis001jp-1.jpg", detail.previewImages[0].fullUrl)
+        assertEquals("https://pics.dmm.co.jp/digital/video/ssis001/ssis001-2.jpg", detail.previewImages[1].thumbUrl)
+        assertEquals("https://pics.dmm.co.jp/digital/video/ssis001/ssis001jp-2.jpg", detail.previewImages[1].fullUrl)
+    }
 }

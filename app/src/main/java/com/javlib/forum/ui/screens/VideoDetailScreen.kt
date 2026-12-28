@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -184,6 +186,7 @@ fun VideoDetailScreen(
                         detail.label != null
                     val commentsItemIndex = 2 +
                         (if (hasMetadataRows) 1 else 0) +
+                        (if (detail.previewImages.isNotEmpty()) 1 else 0) +
                         (if (detail.cast.isNotEmpty()) 1 else 0) +
                         (if (detail.genres.isNotEmpty()) 1 else 0)
                     val totalCommentCount = detail.reviews.size + detail.comments.size
@@ -463,6 +466,77 @@ fun VideoDetailScreen(
                         }
                     }
 
+                    // Preview thumbnails (速览图)
+                    if (detail.previewImages.isNotEmpty()) {
+                        item {
+                            IosGroupedCard {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "速览图 (${detail.previewImages.size})",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = IosColors.Label
+                                    )
+                                    if (textOnlyMode) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            detail.previewImages.forEachIndexed { idx, preview ->
+                                                CatalogChip(
+                                                    label = "图 ${idx + 1}",
+                                                    accent = true,
+                                                    onClick = { fullscreenImageUrl = preview.fullUrl }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            itemsIndexed(detail.previewImages) { idx, preview ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(width = 140.dp, height = 94.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(IosColors.Fill)
+                                                        .clickable { fullscreenImageUrl = preview.fullUrl }
+                                                ) {
+                                                    AsyncImage(
+                                                        model = ImageRequest.Builder(context)
+                                                            .data(preview.thumbUrl)
+                                                            .crossfade(true)
+                                                            .build(),
+                                                        contentDescription = "速览图 ${idx + 1}",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                    Text(
+                                                        text = "${idx + 1}/${detail.previewImages.size}",
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .padding(4.dp)
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .background(Color.Black.copy(alpha = 0.55f))
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Cast
                     if (detail.cast.isNotEmpty()) {
                         item {
@@ -649,20 +723,6 @@ fun VideoDetailScreen(
                                             }
                                         }
                                     }
-                                }
-                                Button(
-                                    onClick = { onOpenWebView(headerTitle, "?v=${state.videoId}") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.OpenInBrowser,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("在网页中评分 / 收藏 / 评论", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }

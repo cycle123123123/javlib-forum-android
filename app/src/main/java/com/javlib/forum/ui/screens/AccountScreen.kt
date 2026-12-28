@@ -123,12 +123,13 @@ fun AccountScreen(
     onSwitchLanguage: (String) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleTextOnly: (Boolean) -> Unit,
-    onOpenWebPage: (String, String) -> Unit,
+    onLogout: () -> Unit,
     updateCoordinator: AppUpdateCoordinator
 ) {
     var showMirrorDialog by remember { mutableStateOf(false) }
     var customMirrorInput by remember(state.mirrorHost) { mutableStateOf(state.mirrorHost) }
     var showRepoDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
     var repoInput by remember { mutableStateOf("") }
     val cardDisplay = remember(
         state.accountAuthState,
@@ -366,9 +367,23 @@ fun AccountScreen(
                                 )
                             )
                         }
-                        IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        AccountRow("管理原站帐号 / 登出", "myaccount.php") {
-                            onOpenWebPage("原站帐号页", "myaccount.php")
+                        if (state.userProfile.loggedIn) {
+                            IosHairline(modifier = Modifier.padding(start = 16.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showLogoutDialog = true }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "退出当前帐号",
+                                    color = IosColors.Red,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
@@ -385,6 +400,30 @@ fun AccountScreen(
                 )
             }
         }
+    }
+
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            containerColor = IosColors.Surface,
+            title = { Text("退出登录", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+            text = { Text("确定要退出当前帐号吗？", color = IosColors.SecondaryLabel, fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutDialog = false
+                        onLogout()
+                    }
+                ) {
+                    Text("退出", color = IosColors.Red, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) {
+                    Text("取消", color = IosColors.Muted)
+                }
+            }
+        )
     }
 
     if (showMirrorDialog) {
