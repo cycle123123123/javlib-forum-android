@@ -2,6 +2,11 @@ package com.javlib.forum.data.update
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -192,5 +197,99 @@ class AppUpdaterTest {
         val digests = AppUpdater.digestSigningCertificates(listOf(byteArrayOf(1, 2, 3, 4)))
         assertEquals(1, digests.size)
         assertEquals(64, digests.first().length)
+    }
+
+    @Test
+    fun `extractTagFromReleaseUrl extracts decoded tag and rejects non-tag URLs`() {
+        assertEquals(
+            "v1.2.5",
+            AppUpdater.extractTagFromReleaseUrl("https://github.com/owner/repo/releases/tag/v1.2.5")
+        )
+        assertEquals(
+            "v1.2.5",
+            AppUpdater.extractTagFromReleaseUrl("https://github.com/owner/repo/releases/tag/v1.2.5?foo=1#bar")
+        )
+        assertNull(AppUpdater.extractTagFromReleaseUrl("https://github.com/owner/repo/releases"))
+    }
+
+    @Test
+    fun `parseApkAssetFromHtml extracts relative github apk download link`() {
+        val html = """
+            <ul>
+              <li><a href="/owner/repo/releases/download/v1.2.5/checksums.txt">checksums.txt</a></li>
+              <li><a href="/owner/repo/releases/download/v1.2.5/javlib-forum-v1.2.5.apk">javlib-forum-v1.2.5.apk</a></li>
+            </ul>
+        """.trimIndent()
+        val parsed = AppUpdater.parseApkAssetFromHtml(html)
+        assertEquals(
+            "javlib-forum-v1.2.5.apk" to "https://github.com/owner/repo/releases/download/v1.2.5/javlib-forum-v1.2.5.apk",
+            parsed
+        )
+    }
+
+    @Test
+    fun `fetchLatestRelease falls back to GitHub web release page on API 403 rate limit`() = runBlocking {
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url == "https://api.github.com/repos/owner/repo/releases/latest" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(403)
+                            .message("Forbidden")
+                            .body("""{"message":"API rate limit exceeded"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    url == "https://github.com/owner/repo/releases/latest" -> {
+                        val redirectedReq = req.newBuilder()
+                            .url("https://github.com/owner/repo/releases/tag/v1.2.5")
+                            .build()
+                        val html = """
+                            <html><body>
+                              <div class="markdown-body">
+                                <h2>v1.2.5</h2>
+                                <ul><li>支持速览图左右切换</li></ul>
+                              </div>
+                            </body></html>
+                        """.trimIndent()
+                        Response.Builder()
+                            .request(redirectedReq)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(html.toResponseBody("text/html".toMediaType()))
+                            .build()
+                    }
+                    url == "https://github.com/owner/repo/releases/expanded_assets/v1.2.5" -> {
+                        val assetsHtml = """
+                            <ul>
+                              <li><a href="/owner/repo/releases/download/v1.2.5/javlib-forum-v1.2.5.apk">javlib-forum-v1.2.5.apk</a></li>
+                            </ul>
+                        """.trimIndent()
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(assetsHtml.toResponseBody("text/html".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+            .build()
+
+        val info = AppUpdater.fetchLatestRelease(httpClient = mockClient, githubRepo = "owner/repo")
+        assertNotNull(info)
+        info!!
+        assertEquals("v1.2.5", info.tagName)
+        assertEquals("1.2.5", info.versionName)
+        assertEquals("javlib-forum-v1.2.5.apk", info.apkName)
+        assertEquals("https://github.com/owner/repo/releases/download/v1.2.5/javlib-forum-v1.2.5.apk", info.apkUrl)
+        assertEquals("https://github.com/owner/repo/releases/tag/v1.2.5", info.htmlUrl)
+        assertTrue(info.releaseNotes.contains("支持速览图左右切换"))
     }
 }

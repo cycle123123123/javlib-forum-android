@@ -15,9 +15,12 @@ import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -138,6 +141,12 @@ object AppUpdater {
                 if (resp.code == 404) {
                     return@withContext null
                 }
+                if (resp.code == 403 || resp.code == 429) {
+                    runCatching {
+                        Log.w(TAG, "GitHub API returned HTTP ${resp.code}, falling back to web release page")
+                    }
+                    return@withContext fetchLatestReleaseFromWeb(httpClient, repo)
+                }
                 if (!resp.isSuccessful) {
                     throw IOException("检查更新失败 (HTTP ${resp.code})")
                 }
@@ -145,6 +154,118 @@ object AppUpdater {
                 parseLatestReleaseJson(body)
             }
         }
+
+    internal fun extractTagFromReleaseUrl(url: String): String? {
+        val marker = "/releases/tag/"
+        val idx = url.indexOf(marker)
+        if (idx < 0) return null
+        val rawTag = url.substring(idx + marker.length)
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim('/')
+            .trim()
+        if (rawTag.isEmpty()) return null
+        return runCatching { URLDecoder.decode(rawTag, "UTF-8") }.getOrDefault(rawTag).trim()
+            .takeIf { it.isNotEmpty() }
+    }
+
+    internal fun parseApkAssetFromHtml(html: String): Pair<String, String>? {
+        if (html.isBlank()) return null
+        val doc = Jsoup.parse(html, "https://github.com")
+        for (link in doc.select("a[href]")) {
+            val href = link.attr("href").trim()
+            if (href.isEmpty()) continue
+            val pathOnly = href.substringBefore('?').substringBefore('#')
+            if (!pathOnly.contains("/releases/download/") || !pathOnly.endsWith(".apk", ignoreCase = true)) {
+                continue
+            }
+            val fullUrl = when {
+                href.startsWith("https://", ignoreCase = true) ||
+                    href.startsWith("http://", ignoreCase = true) -> href
+                href.startsWith("/") -> "https://github.com$href"
+                else -> "https://github.com/$href"
+            }
+            val rawName = pathOnly.substringAfterLast('/')
+            val apkName = runCatching { URLDecoder.decode(rawName, "UTF-8") }.getOrDefault(rawName)
+                .ifBlank { "update.apk" }
+            return apkName to fullUrl
+        }
+        return null
+    }
+
+    internal fun parseReleaseNotesFromHtml(html: String): String {
+        if (html.isBlank()) return ""
+        val body = Jsoup.parse(html).selectFirst(".markdown-body") ?: return ""
+        val lines = mutableListOf<String>()
+        val blocks = body.select("p, li, h1, h2, h3, h4")
+        if (blocks.isNotEmpty()) {
+            for (el in blocks) {
+                val text = el.text().trim()
+                if (text.isEmpty()) continue
+                if (el.tagName().equals("li", ignoreCase = true)) {
+                    lines.add("- $text")
+                } else {
+                    lines.add(text)
+                }
+            }
+        }
+        return if (lines.isNotEmpty()) lines.joinToString("\n") else body.text().trim()
+    }
+
+    private fun fetchLatestReleaseFromWeb(
+        httpClient: OkHttpClient,
+        repo: String
+    ): ReleaseInfo? {
+        val latestWebUrl = "https://github.com/$repo/releases/latest"
+        val latestReq = Request.Builder()
+            .url(latestWebUrl)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .header("User-Agent", "JAVLibForum-Android")
+            .get()
+            .build()
+
+        val (finalUrl, releaseHtml) = httpClient.newCall(latestReq).execute().use { resp ->
+            if (resp.code == 404) return null
+            if (!resp.isSuccessful) {
+                throw IOException("检查更新失败 (备用线路 HTTP ${resp.code})")
+            }
+            resp.request.url.toString() to resp.body?.string().orEmpty()
+        }
+
+        val tagName = extractTagFromReleaseUrl(finalUrl) ?: return null
+        val versionName = tagName.removePrefix("v").removePrefix("V").trim()
+        val releaseNotes = parseReleaseNotesFromHtml(releaseHtml)
+
+        var apkAsset = parseApkAssetFromHtml(releaseHtml)
+        if (apkAsset == null) {
+            val encodedTag = URLEncoder.encode(tagName, "UTF-8").replace("+", "%20")
+            val assetsUrl = "https://github.com/$repo/releases/expanded_assets/$encodedTag"
+            val assetsReq = Request.Builder()
+                .url(assetsUrl)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("User-Agent", "JAVLibForum-Android")
+                .get()
+                .build()
+            val assetsHtml = httpClient.newCall(assetsReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("获取安装包信息失败 (HTTP ${resp.code})")
+                }
+                resp.body?.string().orEmpty()
+            }
+            apkAsset = parseApkAssetFromHtml(assetsHtml)
+        }
+
+        val (apkName, apkUrl) = apkAsset ?: return null
+        return ReleaseInfo(
+            tagName = tagName,
+            versionName = versionName,
+            releaseNotes = releaseNotes,
+            apkUrl = apkUrl,
+            apkName = apkName,
+            apkSizeBytes = 0L,
+            htmlUrl = finalUrl
+        )
+    }
 
     suspend fun downloadApk(
         httpClient: OkHttpClient = updaterHttpClient,
