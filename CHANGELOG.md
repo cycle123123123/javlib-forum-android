@@ -2,6 +2,10 @@
 
 所有重要版本变更记录均按时间倒序整理自 Git 历史与发布记录。
 
+## [v1.3.4] - 2026-12-29
+- **修复**：`CatalogParser.isFavoriteSpanMarked` 补充检查 `!darkBtn.hasClass("hidden")`，彻底解决原站未标记状态下使用 `class="smalldarkbutton hidden"` 导致打开任意影片详情页时「想看 / 看过 / 拥有」按钮默认全亮的问题（`840b0b1`）。
+- **版本**：`APP_VERSION_NAME=1.3.4`、`APP_VERSION_CODE=20`。
+
 ## [v1.3.3] - 2026-12-29
 - **修复**：`CatalogParser.parseVideoUserStatus` 排除带 `style="display: none;"` 的隐藏 `.smalldarkbutton`，解决打开任意影片详情页时「想看 / 看过 / 拥有」按钮默认全亮的问题（`2987b58`）。
 - **版本**：`APP_VERSION_NAME=1.3.3`、`APP_VERSION_CODE=19`。
