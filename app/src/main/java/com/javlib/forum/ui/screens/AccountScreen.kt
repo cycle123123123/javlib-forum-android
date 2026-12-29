@@ -281,7 +281,7 @@ fun AccountScreen(
                                     .clip(CircleShape)
                                     .background(
                                         Brush.linearGradient(
-                                            listOf(Color(0xFF007AFF), Color(0xFF5856D6))
+                                            listOf(IosColors.Blue, IosColors.Indigo)
                                         )
                                     ),
                                 contentAlignment = Alignment.Center

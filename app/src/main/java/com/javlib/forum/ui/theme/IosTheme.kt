@@ -57,6 +57,7 @@ data class IosPalette(
     val greenSoft: Color,
     val orange: Color,
     val orangeSoft: Color,
+    val indigo: Color,
     val quoteBg: Color
 )
 
@@ -77,6 +78,7 @@ private val LightIosPalette = IosPalette(
     greenSoft = Color(0x2234C759),
     orange = Color(0xFFFF9500),
     orangeSoft = Color(0x22FF9500),
+    indigo = Color(0xFF5856D6),
     quoteBg = Color(0xFFF2F2F7)
 )
 
@@ -97,6 +99,7 @@ private val DarkIosPalette = IosPalette(
     greenSoft = Color(0x2E30D158),
     orange = Color(0xFFFF9F0A),
     orangeSoft = Color(0x2EFF9F0A),
+    indigo = Color(0xFF5E5CE6),
     quoteBg = Color(0xFF2C2C2E)
 )
 
@@ -123,6 +126,7 @@ object IosColors {
     val GreenSoft: Color get() = current.greenSoft
     val Orange: Color get() = current.orange
     val OrangeSoft: Color get() = current.orangeSoft
+    val Indigo: Color get() = current.indigo
     val QuoteBg: Color get() = current.quoteBg
 }
 

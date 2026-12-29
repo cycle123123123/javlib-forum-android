@@ -28,7 +28,7 @@ app/src/main/java/com/javlib/forum/
     ├── theme/IosTheme.kt         # 浅色/深色 iOS 调色板与通用组件（IosGroupedCard、IosSegmentedControl 等）
     ├── viewmodel/                # FeedViewModel、CatalogViewModel、TopicViewModel、PmViewModel、AccountViewModel、UserProfileViewModel
     ├── app/                      # 分层容器（MainTabsContent、TopicDetailLayer、UserProfileLayer、SocialSubPageLayer、CatalogLayer、OverlayModalsLayer、FullScreenLayer）
-    └── screens/                  # 各功能页面 Compose 实现（含 topic/ 子组件）
+    └── screens/                  # 各功能页面 Compose 实现（含 topic/ 与 catalog/ 子组件）
 ```
 
 ## 2. 核心数据流
