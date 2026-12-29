@@ -2,6 +2,11 @@
 
 所有重要版本变更记录均按时间倒序整理自 Git 历史与发布记录。
 
+## [v1.3.2] - 2026-12-29
+- **修复**：影评解析兼容性修复，同时匹配 `table.comment` 与 `table.review` 并提取 `div.ratingN` 评分，解决影片影评一直显示为 0 的问题（`fbe4078`）。
+- **新增**：影片评论抽屉接入 `videocomments.php` 与 `videoreviews.php` 分页加载（「加载更多影评 / 加载更多评论」）以及「当前语言 / 全部语言」切换（`mode=1|2`），突破详情页默认仅显示 10 条评论 / 3 条影评的限制。
+- **版本**：`APP_VERSION_NAME=1.3.2`、`APP_VERSION_CODE=18`。
+
 ## [v1.3.1] - 2026-12-29
 - **新增**：原生 `search.php` 进阶搜索支持，顶部可按「识别码 / 标题 / 演员 / 导演 / 制作商 / 发行商」切换搜索（`ajax_simplesearch.php`），并新增「多重条件筛选」底部抽屉（标题、年份区间、0–10 评分、演员/导演/制作商/发行商在线联想查找、最多 2 个分类标签，`ajax_combosearch.php` & `ajax_combosearch_*.php`）（`c183e63`）。
 - **版本**：`APP_VERSION_NAME=1.3.1`、`APP_VERSION_CODE=17`。
