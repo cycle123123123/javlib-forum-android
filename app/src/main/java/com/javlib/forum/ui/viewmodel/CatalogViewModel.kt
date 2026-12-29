@@ -268,6 +268,11 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         app.sessionStore.saveCatalogSearchHistory(emptyList())
     }
 
+    fun reloadSearchHistory() {
+        val reloaded = app.sessionStore.loadCatalogSearchHistory()
+        _uiState.update { it.copy(searchHistory = reloaded) }
+    }
+
     fun loadActiveSection(page: Int = 1, forceRefresh: Boolean = false) {
         val current = _uiState.value
         val section = current.activeSection

@@ -12,6 +12,7 @@ import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.network.ForumRepository
 import com.javlib.forum.data.network.ImageRequestPolicy
 import com.javlib.forum.data.network.SessionStore
+import com.javlib.forum.data.network.ThemeMode
 import com.javlib.forum.data.network.normalizeMirrorHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -74,7 +75,7 @@ enum class AccountFailureKind {
 data class AppSessionState(
     val mirrorHost: String = "www.f101w.com",
     val languagePath: String = "cn",
-    val darkMode: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val textOnlyMode: Boolean = false,
     val userProfile: UserProfile = UserProfile(),
     val accountAuthState: AccountAuthState = if (userProfile.loggedIn) AccountAuthState.LOGGED_IN else AccountAuthState.LOGGED_OUT,
@@ -105,7 +106,7 @@ class AppStateStore(
         AppSessionState(
             mirrorHost = sessionStore.mirrorHost,
             languagePath = sessionStore.languagePath,
-            darkMode = sessionStore.darkMode,
+            themeMode = sessionStore.themeMode,
             textOnlyMode = sessionStore.textOnlyMode,
             blockedAuthors = sessionStore.blacklistCsv
                 .split(",")
@@ -120,7 +121,7 @@ class AppStateStore(
         )
     )
     val state: StateFlow<AppSessionState> = _state.asStateFlow()
-    val darkModeFlow: Flow<Boolean> = _state.map { it.darkMode }.distinctUntilChanged()
+    val themeModeFlow: Flow<ThemeMode> = _state.map { it.themeMode }.distinctUntilChanged()
 
     private val _refreshEvents = MutableSharedFlow<SessionRefreshEvent>(extraBufferCapacity = 8)
     val refreshEvents: SharedFlow<SessionRefreshEvent> = _refreshEvents.asSharedFlow()
@@ -463,9 +464,55 @@ class AppStateStore(
         _state.update { it.copy(textOnlyMode = enabled) }
     }
 
-    fun toggleDarkMode(enabled: Boolean) {
-        sessionStore.darkMode = enabled
-        _state.update { it.copy(darkMode = enabled) }
+    fun setThemeMode(mode: ThemeMode) {
+        sessionStore.themeMode = mode
+        _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun exportLocalBackupJson(): String {
+        val current = _state.value
+        val snapshot = LocalBackupSnapshot(
+            exportedAt = System.currentTimeMillis(),
+            topicBookmarks = current.bookmarks,
+            topicHistory = current.history,
+            videoBookmarks = current.videoBookmarks,
+            videoHistory = current.videoHistory,
+            catalogSearchHistory = sessionStore.loadCatalogSearchHistory(),
+            blockedAuthors = current.blockedAuthors
+        )
+        return encodeLocalBackup(snapshot)
+    }
+
+    fun importLocalBackupJson(raw: String): Result<String> {
+        val decoded = decodeLocalBackup(raw).getOrElse { return Result.failure(it) }
+        val current = _state.value
+        val currentSnapshot = LocalBackupSnapshot(
+            topicBookmarks = current.bookmarks,
+            topicHistory = current.history,
+            videoBookmarks = current.videoBookmarks,
+            videoHistory = current.videoHistory,
+            catalogSearchHistory = sessionStore.loadCatalogSearchHistory(),
+            blockedAuthors = current.blockedAuthors
+        )
+        val merged = mergeBackupSnapshots(currentSnapshot, decoded)
+        localRecords.saveBookmarks(merged.topicBookmarks)
+        localRecords.saveHistory(merged.topicHistory)
+        localRecords.saveVideoBookmarks(merged.videoBookmarks)
+        localRecords.saveVideoHistory(merged.videoHistory)
+        sessionStore.saveCatalogSearchHistory(merged.catalogSearchHistory)
+        sessionStore.blacklistCsv = merged.blockedAuthors.joinToString(",")
+        _state.update {
+            it.copy(
+                bookmarks = merged.topicBookmarks,
+                history = merged.topicHistory,
+                videoBookmarks = merged.videoBookmarks,
+                videoHistory = merged.videoHistory,
+                blockedAuthors = merged.blockedAuthors
+            )
+        }
+        return Result.success(
+            "已合并恢复：帖子收藏 ${merged.topicBookmarks.size}、影片收藏 ${merged.videoBookmarks.size}、足迹 ${merged.topicHistory.size + merged.videoHistory.size}"
+        )
     }
 
     fun openCloudflareWebView(targetUrl: String = sessionStore.buildUrl("publicgroups.php")) {

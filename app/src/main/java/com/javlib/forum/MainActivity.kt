@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.javlib.forum.data.network.ThemeMode
 import com.javlib.forum.data.session.AppStateStore
 import com.javlib.forum.data.update.AppUpdateCoordinator
 import com.javlib.forum.ui.app.CatalogSubListLayer
@@ -73,7 +75,13 @@ class MainActivity : ComponentActivity() {
         val appStateStore = app.appStateStore
 
         setContent {
-            val darkMode by appStateStore.darkModeFlow.collectAsStateWithLifecycle(initialValue = app.sessionStore.darkMode)
+            val themeMode by appStateStore.themeModeFlow.collectAsStateWithLifecycle(initialValue = app.sessionStore.themeMode)
+            val systemDark = isSystemInDarkTheme()
+            val darkMode = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
             IosLightTheme(darkTheme = darkMode) {
                 val bgArgb = IosColors.Background.toArgb()
                 val glassArgb = IosColors.Glass.toArgb()

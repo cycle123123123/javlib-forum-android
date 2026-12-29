@@ -161,9 +161,15 @@ fun MainTabContent(
             onOpenSocial = onOpenSocial,
             onSwitchMirror = { host -> appStateStore.switchMirror(host) },
             onSwitchLanguage = onSwitchLanguage,
-            onToggleDarkMode = { enabled -> appStateStore.toggleDarkMode(enabled) },
+            onSelectThemeMode = { mode -> appStateStore.setThemeMode(mode) },
             onToggleTextOnly = { enabled -> appStateStore.toggleTextOnlyMode(enabled) },
-            onClearImageCacheFeedback = { msg -> appStateStore.showSnack(msg) },
+            onExportBackupJson = { appStateStore.exportLocalBackupJson() },
+            onImportBackupJson = { raw ->
+                appStateStore.importLocalBackupJson(raw).also {
+                    if (it.isSuccess) catalogViewModel.reloadSearchHistory()
+                }
+            },
+            onShowMessage = { msg -> appStateStore.showSnack(msg) },
             onLogout = { appStateStore.logoutAccount() },
             updateCoordinator = updateCoordinator
         )

@@ -31,6 +31,7 @@
 
 | 时间 | 范围 | 命令 / 环境 | 结果 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-29 | 三态主题模式、本地 JSON 备份导出/导入、`allowBackup="false"` | `.\gradlew.bat testDebugUnitTest assembleDebug` | 28 suites / 217 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 影片收藏/足迹、搜索历史持久化、Edge-to-Edge、缓存清理、CI | `.\gradlew.bat testDebugUnitTest assembleDebug` | 26 suites / 211 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-28 | `v1.2.6` 更新 403 自动降级 | `scripts/publish_release.ps1`（`0c752c8`） | 208 项单测通过，已发布 `v1.2.6` |
 | 2026-12-28 | `v1.2.5` 速览图滑动与评论抽屉 | `scripts/publish_release.ps1`（`580bd86`） | 已打 tag `v1.2.5` 并发布 |

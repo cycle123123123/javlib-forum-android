@@ -82,6 +82,8 @@ AppStateStore (WebView 验证弹窗 / 登录同步 / SessionRefreshEvent 广播)
 | 图片内存/磁盘缓存 | `JavLibApplication` Coil `ImageLoader` | 内存 20%，磁盘 `cacheDir/image_cache` 256MB，`allowHardware(false)`；「我的帐号」页支持查看占用并一键清理 |
 | 影片收藏与足迹 | `SessionStore` + `LocalForumRecords` + `AppStateStore` | `SavedVideoRecord` 本地 JSON 持久化（足迹上限 100 条，自动同步收藏元数据），与论坛帖子在「收藏与足迹」页分栏展示 |
 | 影片搜索历史 | `SessionStore.catalog_search_history` | 最多保存 10 条去重记录，重启应用后保留 |
+| 外观主题模式 | `SessionStore.theme_mode` (`ThemeMode`) | 支持 `SYSTEM`（跟随系统）/ `LIGHT` / `DARK`，自动兼容旧版 `dark_mode` 布尔值 |
+| 本地备份与隐私 | `LocalDataBackup` + SAF JSON + `allowBackup="false"` | 支持导出/合并恢复帖子与影片收藏、足迹、搜索历史与黑名单，并关闭系统自动云备份 |
 | 并发与会话世代 | `AccountSessionCoordinator` / `CatalogViewModel` / `FeedViewModel` | `AtomicLong` generation 校验 + 取消旧 `Job`，防止切换站点/页面后旧响应覆盖新状态 |
 | 滚动状态保留 | `CatalogScreen` / `CatalogSubListScreen` | `rememberSaveable` 记录 `previousScrollKey`，仅在查询键变化时重置到顶部，避免返回详情时丢滚动位置 |
 | 全局状态刷新广播 | `AppStateStore.refreshEvents` | `SessionRefreshEvent` 协调论坛、影片、私信、帐号在登录/切镜/过 CF 后的局部或全量刷新 |

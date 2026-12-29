@@ -1,5 +1,7 @@
 package com.javlib.forum.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +48,7 @@ import java.io.File
 import java.util.Locale
 import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.DefaultMirrors
+import com.javlib.forum.data.network.ThemeMode
 import com.javlib.forum.data.session.AccountAuthState
 import com.javlib.forum.data.session.AccountFailureKind
 import com.javlib.forum.data.session.AppSessionState
@@ -53,7 +56,10 @@ import com.javlib.forum.data.update.AppUpdateCoordinator
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosGroupedCard
 import com.javlib.forum.ui.theme.IosHairline
+import com.javlib.forum.ui.theme.IosSegmentedControl
 import com.javlib.forum.ui.viewmodel.SocialSubPage
+import java.text.SimpleDateFormat
+import java.util.Date
 
 internal enum class AccountCardAction {
     NONE,
@@ -131,9 +137,11 @@ fun AccountScreen(
     onOpenSocial: (SocialSubPage) -> Unit,
     onSwitchMirror: (String) -> Unit,
     onSwitchLanguage: (String) -> Unit,
-    onToggleDarkMode: (Boolean) -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleTextOnly: (Boolean) -> Unit,
-    onClearImageCacheFeedback: (String) -> Unit = {},
+    onExportBackupJson: () -> String = { "" },
+    onImportBackupJson: (String) -> Result<String> = { Result.failure(IllegalStateException("未配置导入功能")) },
+    onShowMessage: (String) -> Unit = {},
     onLogout: () -> Unit,
     updateCoordinator: AppUpdateCoordinator
 ) {
@@ -146,6 +154,50 @@ fun AccountScreen(
     var showRepoDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var repoInput by remember { mutableStateOf("") }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = onExportBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("无法打开目标文件写入")
+                }
+            }
+            if (result.isSuccess) {
+                onShowMessage("已导出本地备份")
+            } else {
+                onShowMessage(result.exceptionOrNull()?.message ?: "导出备份失败")
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("无法读取所选备份文件")
+                }.fold(
+                    onSuccess = { raw -> onImportBackupJson(raw) },
+                    onFailure = { err -> Result.failure(err) }
+                )
+            }
+            result.fold(
+                onSuccess = { msg -> onShowMessage(msg) },
+                onFailure = { err -> onShowMessage(err.message ?: "导入备份失败") }
+            )
+        }
+    }
 
     LaunchedEffect(Unit) {
         val bytes = withContext(Dispatchers.IO) {
@@ -332,32 +384,30 @@ fun AccountScreen(
                             onSwitchLanguage(if (state.languagePath == "cn") "tw" else "cn")
                         }
                         IosHairline(modifier = Modifier.padding(start = 16.dp))
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "深色模式",
+                                    text = "外观主题",
                                     color = IosColors.Label,
                                     fontSize = 15.sp
                                 )
                                 Text(
-                                    text = "切换 iOS 深色外观，夜间阅读更护眼",
+                                    text = "支持跟随系统或手动固定浅色 / 深色外观",
                                     color = IosColors.Muted,
                                     fontSize = 12.sp
                                 )
                             }
-                            Switch(
-                                checked = state.darkMode,
-                                onCheckedChange = onToggleDarkMode,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = IosColors.Green
-                                )
+                            IosSegmentedControl(
+                                options = ThemeMode.entries.map { it.label },
+                                selectedIndex = ThemeMode.entries.indexOf(state.themeMode).coerceAtLeast(0),
+                                onSelect = { idx ->
+                                    ThemeMode.entries.getOrNull(idx)?.let(onSelectThemeMode)
+                                }
                             )
                         }
                         IosHairline(modifier = Modifier.padding(start = 16.dp))
@@ -403,9 +453,26 @@ fun AccountScreen(
                                     }
                                     imageCacheSizeText = "0 B"
                                     isClearingImageCache = false
-                                    onClearImageCacheFeedback("已清理图片缓存")
+                                    onShowMessage("已清理图片缓存")
                                 }
                             }
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        AccountRow(
+                            title = "导出本地备份",
+                            trailing = "JSON",
+                            trailingColor = IosColors.Blue
+                        ) {
+                            val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                            exportBackupLauncher.launch("javlib-backup-$dateStamp.json")
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        AccountRow(
+                            title = "导入本地备份",
+                            trailing = "合并恢复",
+                            trailingColor = IosColors.Blue
+                        ) {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                         }
                         if (state.userProfile.loggedIn) {
                             IosHairline(modifier = Modifier.padding(start = 16.dp))

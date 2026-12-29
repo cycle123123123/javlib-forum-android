@@ -10,6 +10,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
+enum class ThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    LIGHT("light", "浅色"),
+    DARK("dark", "深色");
+
+    companion object {
+        fun resolve(
+            storedKey: String?,
+            hasLegacyDarkMode: Boolean,
+            legacyDarkMode: Boolean
+        ): ThemeMode {
+            entries.firstOrNull { it.key.equals(storedKey, ignoreCase = true) }?.let { return it }
+            if (hasLegacyDarkMode) return if (legacyDarkMode) DARK else LIGHT
+            return SYSTEM
+        }
+    }
+}
+
 internal fun normalizeMirrorHost(raw: String): String = raw.trim()
     .replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
     .trimEnd('/')
@@ -40,9 +58,24 @@ class SessionStore(context: Context) {
         get() = prefs.getBoolean(KEY_TEXT_ONLY, false)
         set(value) = prefs.edit().putBoolean(KEY_TEXT_ONLY, value).apply()
 
+    var themeMode: ThemeMode
+        get() = ThemeMode.resolve(
+            storedKey = prefs.getString(KEY_THEME_MODE, null),
+            hasLegacyDarkMode = prefs.contains(KEY_DARK_MODE),
+            legacyDarkMode = prefs.getBoolean(KEY_DARK_MODE, false)
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_THEME_MODE, value.key)
+                .putBoolean(KEY_DARK_MODE, value == ThemeMode.DARK)
+                .apply()
+        }
+
     var darkMode: Boolean
-        get() = prefs.getBoolean(KEY_DARK_MODE, false)
-        set(value) = prefs.edit().putBoolean(KEY_DARK_MODE, value).apply()
+        get() = themeMode == ThemeMode.DARK
+        set(value) {
+            themeMode = if (value) ThemeMode.DARK else ThemeMode.LIGHT
+        }
 
     var autoCheckUpdate: Boolean
         get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true)
@@ -158,58 +191,6 @@ class SessionStore(context: Context) {
         prefs.edit().putString(KEY_CATALOG_SEARCH_HISTORY, arr.toString()).apply()
     }
 
-    private fun encodeTopicRecords(list: List<SavedTopicRecord>): String {
-        val arr = JSONArray()
-        list.forEach { rec ->
-            arr.put(
-                JSONObject().apply {
-                    put("topicId", rec.topicId)
-                    put("boardId", rec.boardId)
-                    put("boardName", rec.boardName)
-                    put("title", rec.title)
-                    put("author", rec.author)
-                    put("lastPage", rec.lastPage)
-                    put("updatedAt", rec.updatedAt)
-                    put("lastKnownTotalPages", rec.lastKnownTotalPages)
-                    put("lastKnownPostCount", rec.lastKnownPostCount)
-                    put("latestTotalPages", rec.latestTotalPages)
-                    put("latestPostCount", rec.latestPostCount)
-                    put("hasUpdate", rec.hasUpdate)
-                }
-            )
-        }
-        return arr.toString()
-    }
-
-    private fun decodeTopicRecords(raw: String?): List<SavedTopicRecord> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<SavedTopicRecord>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val tid = o.optInt("topicId", 0)
-                if (tid <= 0) continue
-                val lastPage = o.optInt("lastPage", 1).coerceAtLeast(1)
-                list += SavedTopicRecord(
-                    topicId = tid,
-                    boardId = o.optInt("boardId", 11),
-                    boardName = o.optString("boardName", "大众论坛"),
-                    title = o.optString("title", "主题 #$tid"),
-                    author = o.optString("author", ""),
-                    lastPage = lastPage,
-                    updatedAt = o.optLong("updatedAt", 0L),
-                    lastKnownTotalPages = o.optInt("lastKnownTotalPages", lastPage).coerceAtLeast(1),
-                    lastKnownPostCount = o.optInt("lastKnownPostCount", 0).coerceAtLeast(0),
-                    latestTotalPages = o.optInt("latestTotalPages", 0).coerceAtLeast(0),
-                    latestPostCount = o.optInt("latestPostCount", 0).coerceAtLeast(0),
-                    hasUpdate = o.optBoolean("hasUpdate", false)
-                )
-            }
-            list
-        }.getOrDefault(emptyList())
-    }
-
     companion object {
         private const val KEY_MIRROR = "mirror_host"
         private const val KEY_LANG = "lang_path"
@@ -221,12 +202,65 @@ class SessionStore(context: Context) {
         private const val KEY_VIDEO_BOOKMARKS = "saved_video_bookmarks"
         private const val KEY_VIDEO_HISTORY = "saved_video_history"
         private const val KEY_CATALOG_SEARCH_HISTORY = "catalog_search_history"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_ROOT_SILENT_INSTALL = "root_silent_install"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update"
         private const val KEY_GITHUB_REPO = "github_repo_override"
     }
+}
+
+internal fun encodeTopicRecords(list: List<SavedTopicRecord>): String {
+    val arr = JSONArray()
+    list.forEach { rec ->
+        arr.put(
+            JSONObject().apply {
+                put("topicId", rec.topicId)
+                put("boardId", rec.boardId)
+                put("boardName", rec.boardName)
+                put("title", rec.title)
+                put("author", rec.author)
+                put("lastPage", rec.lastPage)
+                put("updatedAt", rec.updatedAt)
+                put("lastKnownTotalPages", rec.lastKnownTotalPages)
+                put("lastKnownPostCount", rec.lastKnownPostCount)
+                put("latestTotalPages", rec.latestTotalPages)
+                put("latestPostCount", rec.latestPostCount)
+                put("hasUpdate", rec.hasUpdate)
+            }
+        )
+    }
+    return arr.toString()
+}
+
+internal fun decodeTopicRecords(raw: String?): List<SavedTopicRecord> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        val list = mutableListOf<SavedTopicRecord>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val tid = o.optInt("topicId", 0)
+            if (tid <= 0) continue
+            val lastPage = o.optInt("lastPage", 1).coerceAtLeast(1)
+            list += SavedTopicRecord(
+                topicId = tid,
+                boardId = o.optInt("boardId", 11),
+                boardName = o.optString("boardName", "大众论坛"),
+                title = o.optString("title", "主题 #$tid"),
+                author = o.optString("author", ""),
+                lastPage = lastPage,
+                updatedAt = o.optLong("updatedAt", 0L),
+                lastKnownTotalPages = o.optInt("lastKnownTotalPages", lastPage).coerceAtLeast(1),
+                lastKnownPostCount = o.optInt("lastKnownPostCount", 0).coerceAtLeast(0),
+                latestTotalPages = o.optInt("latestTotalPages", 0).coerceAtLeast(0),
+                latestPostCount = o.optInt("latestPostCount", 0).coerceAtLeast(0),
+                hasUpdate = o.optBoolean("hasUpdate", false)
+            )
+        }
+        list
+    }.getOrDefault(emptyList())
 }
 
 internal fun encodeVideoRecords(list: List<SavedVideoRecord>): String {
