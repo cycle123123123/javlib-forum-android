@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,6 +102,8 @@ fun VideoDetailScreen(
     onRefresh: () -> Unit,
     onOpenSubList: (CatalogListTarget) -> Unit,
     mirrorHost: String,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: () -> Unit = {},
     onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenVerify: () -> Unit,
@@ -158,6 +162,15 @@ fun VideoDetailScreen(
                     .weight(1f)
                     .padding(horizontal = 4.dp)
             )
+            if (detail != null) {
+                IconButton(onClick = onToggleBookmark) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (isBookmarked) "取消收藏影片" else "收藏影片",
+                        tint = if (isBookmarked) IosColors.Orange else IosColors.Blue
+                    )
+                }
+            }
             IconButton(onClick = onRefresh) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,

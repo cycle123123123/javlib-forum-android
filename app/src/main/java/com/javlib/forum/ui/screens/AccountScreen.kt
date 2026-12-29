@@ -21,19 +21,29 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.Coil
+import coil.annotation.ExperimentalCoilApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.DefaultMirrors
 import com.javlib.forum.data.session.AccountAuthState
@@ -123,14 +133,26 @@ fun AccountScreen(
     onSwitchLanguage: (String) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleTextOnly: (Boolean) -> Unit,
+    onClearImageCacheFeedback: (String) -> Unit = {},
     onLogout: () -> Unit,
     updateCoordinator: AppUpdateCoordinator
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var imageCacheSizeText by remember { mutableStateOf("计算中…") }
+    var isClearingImageCache by remember { mutableStateOf(false) }
     var showMirrorDialog by remember { mutableStateOf(false) }
     var customMirrorInput by remember(state.mirrorHost) { mutableStateOf(state.mirrorHost) }
     var showRepoDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var repoInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        val bytes = withContext(Dispatchers.IO) {
+            computeDirectorySize(File(context.cacheDir, "image_cache"))
+        }
+        imageCacheSizeText = formatByteSize(bytes)
+    }
     val cardDisplay = remember(
         state.accountAuthState,
         state.accountFailureKind,
@@ -366,6 +388,24 @@ fun AccountScreen(
                                     checkedTrackColor = IosColors.Green
                                 )
                             )
+                        }
+                        IosHairline(modifier = Modifier.padding(start = 16.dp))
+                        AccountRow(
+                            title = "清理图片缓存",
+                            trailing = if (isClearingImageCache) "清理中…" else imageCacheSizeText,
+                            trailingColor = IosColors.Muted
+                        ) {
+                            if (!isClearingImageCache) {
+                                isClearingImageCache = true
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        clearCoilImageCache(context)
+                                    }
+                                    imageCacheSizeText = "0 B"
+                                    isClearingImageCache = false
+                                    onClearImageCacheFeedback("已清理图片缓存")
+                                }
+                            }
                         }
                         if (state.userProfile.loggedIn) {
                             IosHairline(modifier = Modifier.padding(start = 16.dp))
@@ -659,4 +699,30 @@ private fun AccountRow(
             fontSize = if (trailing.isBlank()) 18.sp else 13.sp
         )
     }
+}
+
+@OptIn(ExperimentalCoilApi::class)
+private fun clearCoilImageCache(context: android.content.Context) {
+    val loader = Coil.imageLoader(context)
+    loader.memoryCache?.clear()
+    loader.diskCache?.clear()
+    val dir = File(context.cacheDir, "image_cache")
+    if (dir.exists()) {
+        dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+    }
+}
+
+private fun computeDirectorySize(dir: File): Long {
+    if (!dir.exists()) return 0L
+    if (dir.isFile) return dir.length()
+    return dir.listFiles()?.sumOf { computeDirectorySize(it) } ?: 0L
+}
+
+private fun formatByteSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }

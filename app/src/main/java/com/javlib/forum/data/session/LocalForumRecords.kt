@@ -1,6 +1,7 @@
 package com.javlib.forum.data.session
 
 import com.javlib.forum.data.model.SavedTopicRecord
+import com.javlib.forum.data.model.SavedVideoRecord
 import com.javlib.forum.data.network.SessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,9 @@ internal class LocalForumRecords(
 
     fun loadHistory() = store.loadHistory()
 
-    fun loadSearchHistory() = store.loadSearchHistory()
+    fun loadVideoBookmarks() = store.loadVideoBookmarks()
+
+    fun loadVideoHistory() = store.loadVideoHistory()
 
     fun saveBookmarks(records: List<SavedTopicRecord>) {
         scope.launch(writer) { store.saveBookmarks(records) }
@@ -28,7 +31,11 @@ internal class LocalForumRecords(
         scope.launch(writer) { store.saveHistory(records) }
     }
 
-    fun saveSearchHistory(queries: List<String>) {
-        scope.launch(writer) { store.saveSearchHistory(queries) }
+    fun saveVideoBookmarks(records: List<SavedVideoRecord>) {
+        scope.launch(writer) { store.saveVideoBookmarks(records) }
+    }
+
+    fun saveVideoHistory(records: List<SavedVideoRecord>) {
+        scope.launch(writer) { store.saveVideoHistory(records) }
     }
 }

@@ -3,8 +3,10 @@ package com.javlib.forum
 import android.os.Bundle
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -19,7 +21,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -30,10 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.javlib.forum.data.session.AppStateStore
 import com.javlib.forum.data.update.AppUpdateCoordinator
@@ -75,16 +74,22 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val darkMode by appStateStore.darkModeFlow.collectAsStateWithLifecycle(initialValue = app.sessionStore.darkMode)
-            val view = LocalView.current
             IosLightTheme(darkTheme = darkMode) {
                 val bgArgb = IosColors.Background.toArgb()
                 val glassArgb = IosColors.Glass.toArgb()
-                SideEffect {
-                    val controller = WindowCompat.getInsetsController(window, view)
-                    controller.isAppearanceLightStatusBars = !darkMode
-                    controller.isAppearanceLightNavigationBars = !darkMode
-                    window.statusBarColor = bgArgb
-                    window.navigationBarColor = glassArgb
+                LaunchedEffect(darkMode, bgArgb, glassArgb) {
+                    enableEdgeToEdge(
+                        statusBarStyle = if (darkMode) {
+                            SystemBarStyle.dark(bgArgb)
+                        } else {
+                            SystemBarStyle.light(bgArgb, bgArgb)
+                        },
+                        navigationBarStyle = if (darkMode) {
+                            SystemBarStyle.dark(glassArgb)
+                        } else {
+                            SystemBarStyle.light(glassArgb, glassArgb)
+                        }
+                    )
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Attach the singleton Chromium fetch WebView to the real Activity Window (1dp invisible)
@@ -386,6 +391,8 @@ private fun JavLibForumApp(
                         textOnlyMode = sessionState.textOnlyMode,
                         httpClient = appStateStore.repository.httpClient,
                         mirrorHost = sessionState.mirrorHost,
+                        isBookmarked = sessionState.videoBookmarks.any { it.videoId == detailState.videoId },
+                        onToggleBookmark = { detailState.detail?.let { appStateStore.toggleVideoBookmark(it) } },
                         catalogViewModel = catalogViewModel,
                         onOpenWebView = { title, url ->
                             appStateStore.openInAppWebView(

@@ -12,7 +12,7 @@ app/src/main/java/com/javlib/forum/
 │   ├── model/                    # 不可变数据模型（ForumModels.kt、CatalogModels.kt）
 │   ├── network/                  # 隐藏 WebView 抓取引擎、HTML/JSON 解析器、Repository、会话与图片策略
 │   │   ├── WebViewHttpEngine.kt  # Chromium window.fetch 引擎 + FetchBridge + Origin 就绪协调
-│   │   ├── SessionStore.kt       # SharedPreferences 持久化（镜像域名、语言、模式、书签/历史、黑名单等）
+│   │   ├── SessionStore.kt       # SharedPreferences 持久化（镜像域名、语言、模式、帖子/影片书签与历史、影片搜索历史、黑名单等）
 │   │   ├── ImageRequestPolicy.kt # 按域名设置 Referer / UA（镜像站防指纹污染，sinaimg 等防盗链）
 │   │   ├── ForumParser.kt        # 论坛版块/帖子/评论/账号/社交解析与 BBCode 清理
 │   │   ├── ForumRepository.kt    # 论坛读写、AJAX 搜索/发帖/删帖/关注/拉黑、账号资料与登出
@@ -79,14 +79,17 @@ AppStateStore (WebView 验证弹窗 / 登录同步 / SessionRefreshEvent 广播)
 | 搜索会话缓存 | `ForumRepository.searchSessionCache` | `LruCache<String, Pair<String, String>>(64)`，切镜像/会话变更时 `evictAll()` |
 | 主题标题缓存 | `ForumRepository.topicTitleCache` | `LruCache<Int, String>(256)`，切镜像/会话变更时 `evictAll()` |
 | 影片分类缓存 | `CatalogRepository.cachedGenres` | 按 `mirrorHost/languagePath` 单键内存缓存，切镜像/语言/登出时清空 |
-| 图片内存/磁盘缓存 | `JavLibApplication` Coil `ImageLoader` | 内存 20%，磁盘 `cacheDir/image_cache` 256MB，`allowHardware(false)` |
+| 图片内存/磁盘缓存 | `JavLibApplication` Coil `ImageLoader` | 内存 20%，磁盘 `cacheDir/image_cache` 256MB，`allowHardware(false)`；「我的帐号」页支持查看占用并一键清理 |
+| 影片收藏与足迹 | `SessionStore` + `LocalForumRecords` + `AppStateStore` | `SavedVideoRecord` 本地 JSON 持久化（足迹上限 100 条，自动同步收藏元数据），与论坛帖子在「收藏与足迹」页分栏展示 |
+| 影片搜索历史 | `SessionStore.catalog_search_history` | 最多保存 10 条去重记录，重启应用后保留 |
 | 并发与会话世代 | `AccountSessionCoordinator` / `CatalogViewModel` / `FeedViewModel` | `AtomicLong` generation 校验 + 取消旧 `Job`，防止切换站点/页面后旧响应覆盖新状态 |
 | 滚动状态保留 | `CatalogScreen` / `CatalogSubListScreen` | `rememberSaveable` 记录 `previousScrollKey`，仅在查询键变化时重置到顶部，避免返回详情时丢滚动位置 |
 | 全局状态刷新广播 | `AppStateStore.refreshEvents` | `SessionRefreshEvent` 协调论坛、影片、私信、帐号在登录/切镜/过 CF 后的局部或全量刷新 |
 
-## 5. 发布与校验流水线
+## 5. CI 与发布校验流水线
 
-[scripts/publish_release.ps1](../scripts/publish_release.ps1) 确保发布包可复现：
+- **持续集成**：[.github/workflows/android-ci.yml](../.github/workflows/android-ci.yml) 在 `push`/`pull_request` 到 `main` 时自动执行 `./gradlew testDebugUnitTest assembleDebug`。
+- **正式发布**：[scripts/publish_release.ps1](../scripts/publish_release.ps1) 确保发布包可复现：
 1. 校验目标 commit 已推送到 GitHub `main` 分支，校验版本号单调递增且无 tag 冲突。
 2. 在临时目录创建干净 detached worktree 执行 `testDebugUnitTest assembleRelease`。
 3. 通过 `aapt2` 与 `apksigner` 校验包名、版本及证书 SHA-256 指纹。

@@ -79,6 +79,16 @@ data class GenreGroup(
     val genres: List<NamedRef>
 )
 
+data class SavedVideoRecord(
+    val videoId: String,
+    val code: String,
+    val title: String,
+    val coverUrl: String = "",
+    val releaseDate: String = "",
+    val score: String = "",
+    val updatedAt: Long = 0L
+)
+
 data class StarItem(
     val starId: String,
     val name: String,

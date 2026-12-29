@@ -3,8 +3,10 @@ package com.javlib.forum.data.session
 import android.util.Log
 import com.javlib.forum.data.model.PrivateMessage
 import com.javlib.forum.data.model.SavedTopicRecord
+import com.javlib.forum.data.model.SavedVideoRecord
 import com.javlib.forum.data.model.TopicDetailPage
 import com.javlib.forum.data.model.UserProfile
+import com.javlib.forum.data.model.VideoDetail
 import com.javlib.forum.data.network.CloudflareChallengeException
 import com.javlib.forum.data.network.ForumParser
 import com.javlib.forum.data.network.ForumRepository
@@ -80,12 +82,13 @@ data class AppSessionState(
     val isLoadingAccount: Boolean = false,
     val bookmarks: List<SavedTopicRecord> = emptyList(),
     val history: List<SavedTopicRecord> = emptyList(),
+    val videoBookmarks: List<SavedVideoRecord> = emptyList(),
+    val videoHistory: List<SavedVideoRecord> = emptyList(),
     val followedAuthors: Set<String> = emptySet(),
     val blockedAuthors: Set<String> = emptySet(),
     val webViewTask: WebViewTask? = null,
     val snackMessage: String? = null,
     val unreadPmCount: Int = 0,
-    val searchHistory: List<String> = emptyList(),
     val isCheckingBookmarks: Boolean = false,
     val bookmarkCheckProgress: String = ""
 )
@@ -111,7 +114,8 @@ class AppStateStore(
                 .toSet(),
             bookmarks = localRecords.loadBookmarks(),
             history = localRecords.loadHistory(),
-            searchHistory = localRecords.loadSearchHistory(),
+            videoBookmarks = localRecords.loadVideoBookmarks(),
+            videoHistory = localRecords.loadVideoHistory(),
             accountAuthState = AccountAuthState.CONFIRMING
         )
     )
@@ -197,33 +201,6 @@ class AppStateStore(
 
     fun setUnreadPmCount(count: Int, expectedSessionGeneration: Long) {
         accountCoordinator.setUnreadPmCount(count, expectedSessionGeneration)
-    }
-
-    fun addSearchHistory(query: String) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return
-        var toSave: List<String>? = null
-        _state.update { s ->
-            val next = (listOf(trimmed) + s.searchHistory.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
-            toSave = next
-            s.copy(searchHistory = next)
-        }
-        toSave?.let(localRecords::saveSearchHistory)
-    }
-
-    fun removeSearchHistoryItem(query: String) {
-        var toSave: List<String>? = null
-        _state.update { s ->
-            val next = s.searchHistory.filterNot { it.equals(query, ignoreCase = true) }
-            toSave = next
-            s.copy(searchHistory = next)
-        }
-        toSave?.let(localRecords::saveSearchHistory)
-    }
-
-    fun clearSearchHistory() {
-        localRecords.saveSearchHistory(emptyList())
-        _state.update { it.copy(searchHistory = emptyList()) }
     }
 
     fun recordHistoryAndSyncBookmark(detail: TopicDetailPage) {
@@ -347,6 +324,84 @@ class AppStateStore(
     fun clearHistory() {
         localRecords.saveHistory(emptyList())
         _state.update { it.copy(history = emptyList(), snackMessage = "已清空看帖足迹") }
+    }
+
+    fun toggleVideoBookmark(detail: VideoDetail) {
+        val cleanId = detail.videoId.trim()
+        if (cleanId.isEmpty()) return
+        val currentState = _state.value
+        val exists = currentState.videoBookmarks.any { it.videoId == cleanId }
+        if (exists) {
+            removeVideoBookmark(cleanId)
+        } else {
+            val rec = SavedVideoRecord(
+                videoId = cleanId,
+                code = detail.code,
+                title = detail.title.ifBlank { cleanId },
+                coverUrl = detail.coverUrl,
+                releaseDate = detail.releaseDate,
+                score = detail.score,
+                updatedAt = System.currentTimeMillis()
+            )
+            val updated = listOf(rec) + currentState.videoBookmarks.filterNot { it.videoId == cleanId }
+            localRecords.saveVideoBookmarks(updated)
+            _state.update { it.copy(videoBookmarks = updated, snackMessage = "已收藏影片") }
+        }
+    }
+
+    fun removeVideoBookmark(videoId: String) {
+        val updated = _state.value.videoBookmarks.filterNot { it.videoId == videoId }
+        localRecords.saveVideoBookmarks(updated)
+        _state.update { it.copy(videoBookmarks = updated, snackMessage = "已取消收藏影片") }
+    }
+
+    fun recordVideoHistory(detail: VideoDetail) {
+        val cleanId = detail.videoId.trim()
+        if (cleanId.isEmpty()) return
+        val now = System.currentTimeMillis()
+        var historyToSave: List<SavedVideoRecord>? = null
+        var bookmarksToSave: List<SavedVideoRecord>? = null
+        _state.update { s ->
+            val rec = SavedVideoRecord(
+                videoId = cleanId,
+                code = detail.code,
+                title = detail.title.ifBlank { cleanId },
+                coverUrl = detail.coverUrl,
+                releaseDate = detail.releaseDate,
+                score = detail.score,
+                updatedAt = now
+            )
+            val nextHistory = (listOf(rec) + s.videoHistory.filterNot { it.videoId == cleanId }).take(100)
+            historyToSave = nextHistory
+
+            val hasBookmark = s.videoBookmarks.any { it.videoId == cleanId }
+            val nextBookmarks = if (hasBookmark) {
+                s.videoBookmarks.map { bm ->
+                    if (bm.videoId == cleanId) {
+                        bm.copy(
+                            code = detail.code.ifBlank { bm.code },
+                            title = detail.title.ifBlank { bm.title },
+                            coverUrl = detail.coverUrl.ifBlank { bm.coverUrl },
+                            releaseDate = detail.releaseDate.ifBlank { bm.releaseDate },
+                            score = detail.score.ifBlank { bm.score }
+                        )
+                    } else {
+                        bm
+                    }
+                }.also { bookmarksToSave = it }
+            } else {
+                s.videoBookmarks
+            }
+
+            s.copy(videoHistory = nextHistory, videoBookmarks = nextBookmarks)
+        }
+        historyToSave?.let(localRecords::saveVideoHistory)
+        bookmarksToSave?.let(localRecords::saveVideoBookmarks)
+    }
+
+    fun clearVideoHistory() {
+        localRecords.saveVideoHistory(emptyList())
+        _state.update { it.copy(videoHistory = emptyList(), snackMessage = "已清空影片浏览足迹") }
     }
 
     fun addFollowedAuthor(username: String) {

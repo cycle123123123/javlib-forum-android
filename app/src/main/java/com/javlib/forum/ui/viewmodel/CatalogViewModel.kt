@@ -138,7 +138,11 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     private val catalogRepo = app.catalogRepository
     private val appStateStore = app.appStateStore
 
-    private val _uiState = MutableStateFlow(CatalogUiState())
+    private val _uiState = MutableStateFlow(
+        CatalogUiState(
+            searchHistory = app.sessionStore.loadCatalogSearchHistory()
+        )
+    )
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
 
     private val mainGen = AtomicLong(0L)
@@ -238,21 +242,30 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             appStateStore.showSnack("请输入识别码或关键词")
             return
         }
-        _uiState.update { it.withSearchHistoryAdded(kw) }
+        var updatedHistory: List<String>? = null
+        _uiState.update { state ->
+            state.withSearchHistoryAdded(kw).also { updatedHistory = it.searchHistory }
+        }
+        updatedHistory?.let(app.sessionStore::saveCatalogSearchHistory)
         openSubList(CatalogListTarget.Search(current.searchType, kw))
     }
 
     fun searchFromHistory(keyword: String) {
         val kw = keyword.trim()
         if (kw.isEmpty()) return
-        _uiState.update {
-            it.copy(searchKeyword = kw).withSearchHistoryAdded(kw)
+        var updatedHistory: List<String>? = null
+        _uiState.update { state ->
+            state.copy(searchKeyword = kw).withSearchHistoryAdded(kw).also {
+                updatedHistory = it.searchHistory
+            }
         }
+        updatedHistory?.let(app.sessionStore::saveCatalogSearchHistory)
         openSubList(CatalogListTarget.Search(_uiState.value.searchType, kw))
     }
 
     fun clearSearchHistory() {
         _uiState.update { it.copy(searchHistory = emptyList()) }
+        app.sessionStore.saveCatalogSearchHistory(emptyList())
     }
 
     fun loadActiveSection(page: Int = 1, forceRefresh: Boolean = false) {
@@ -442,6 +455,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 when (val result = catalogRepo.fetchTargetVideos(target = target, mode = mode, page = page)) {
                     is VideoSearchResult.DirectDetail -> {
                         if (subListGen.get() == gen && isExpectedSubListOnTop(expectedDepth)) {
+                            appStateStore.recordVideoHistory(result.detail)
                             _uiState.update { it.replaceDirectDetail(result.detail) }
                         }
                     }
@@ -546,6 +560,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val detail = catalogRepo.fetchVideoDetail(top.videoId)
                 if (detailGen.get() == gen && isExpectedVideoOnTop(expectedDepth)) {
+                    appStateStore.recordVideoHistory(detail)
                     updateTopVideoDetail {
                         it.copy(
                             detail = detail,

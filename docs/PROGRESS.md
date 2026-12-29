@@ -15,10 +15,10 @@
 
 ## 待处理（Backlog）
 
-- [ ] 影片本地收藏与浏览历史（在「收藏」标签页与论坛帖子分栏展示）。
+- [x] 影片本地收藏与浏览历史（在「收藏与足迹」标签页按「帖子 / 影片」分栏展示，并支持影片搜索历史持久化）。
 - [ ] 考虑为桌面端 `search.php` 的常用筛选条件（标题/演员/多标签）补齐原生 Compose 搜索抽屉。
 - [ ] 排查并验证是否可通过原生 AJAX 支持影片评分与想看/看过/拥有标记。
-- [ ] 迁移 `MainActivity.kt` 中 `statusBarColor` / `navigationBarColor` 废弃 API 告警（Edge-to-Edge）。
+- [x] 迁移 `MainActivity.kt` 中 `statusBarColor` / `navigationBarColor` 废弃 API 告警（Edge-to-Edge）。
 
 ## 已知问题与上游限制
 
@@ -31,7 +31,8 @@
 
 | 时间 | 范围 | 命令 / 环境 | 结果 |
 | :--- | :--- | :--- | :--- |
-| 2026-12-28 | `v1.2.6` 更新 403 自动降级 | `scripts/publish_release.ps1`（含 `testDebugUnitTest assembleRelease`） | 208 项单测通过，构建与发布待脚本完成 |
+| 2026-12-29 | 影片收藏/足迹、搜索历史持久化、Edge-to-Edge、缓存清理、CI | `.\gradlew.bat testDebugUnitTest assembleDebug` | 26 suites / 211 项单测通过，0 失败，Debug 构建成功 |
+| 2026-12-28 | `v1.2.6` 更新 403 自动降级 | `scripts/publish_release.ps1`（`0c752c8`） | 208 项单测通过，已发布 `v1.2.6` |
 | 2026-12-28 | `v1.2.5` 速览图滑动与评论抽屉 | `scripts/publish_release.ps1`（`580bd86`） | 已打 tag `v1.2.5` 并发布 |
 | 2026-12-28 | `v1.2.4` 发布 | `scripts/publish_release.ps1`（`e850e02`） | 已打 tag `v1.2.4` 并发布（以实际 CI/脚本输出为准） |
 | 2026-12-28 | `v1.2.3` 速览图与单测 | `testDebugUnitTest assembleRelease` + `emulator-5572` 实测 `YAKO-104`（速览图 19 张） | 通过（`01327607...2ee63`） |

@@ -503,21 +503,23 @@ internal fun computeCatalogRank(page: VideoListPage, index: Int): Int? {
     }
 }
 
+private fun rankBadgeColors(rank: Int): Pair<Color, Color>? = when (rank) {
+    1 -> Color(0xFFFFC93C) to Color(0xFF3A2A00)
+    2 -> Color(0xFFD5D9E0) to Color(0xFF22252A)
+    3 -> Color(0xFFD99457) to Color(0xFF2D1600)
+    else -> null
+}
+
 @Composable
 private fun VideoRankBadge(
     rank: Int,
     overImage: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val (badgeColor, textColor) = when (rank) {
-        1 -> Color(0xFFFFC93C) to Color(0xFF3A2A00)
-        2 -> Color(0xFFD5D9E0) to Color(0xFF22252A)
-        3 -> Color(0xFFD99457) to Color(0xFF2D1600)
-        else -> if (overImage) {
-            Color.Black.copy(alpha = 0.62f) to Color.White
-        } else {
-            IosColors.Fill to IosColors.Muted
-        }
+    val (badgeColor, textColor) = rankBadgeColors(rank) ?: if (overImage) {
+        Color.Black.copy(alpha = 0.62f) to Color.White
+    } else {
+        IosColors.Fill to IosColors.Muted
     }
     val borderColor = if (overImage) {
         when (rank) {
@@ -934,12 +936,8 @@ private fun StarListContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     if (showRank && star.rank != null) {
-                                        val (badgeColor, textColor) = when (star.rank) {
-                                            1 -> Color(0xFFFFC93C) to Color(0xFF3A2A00)
-                                            2 -> Color(0xFFD5D9E0) to Color(0xFF22252A)
-                                            3 -> Color(0xFFD99457) to Color(0xFF2D1600)
-                                            else -> IosColors.Fill to IosColors.Muted
-                                        }
+                                        val (badgeColor, textColor) = rankBadgeColors(star.rank)
+                                            ?: (IosColors.Fill to IosColors.Muted)
                                         Box(
                                             modifier = Modifier
                                                 .width(34.dp)

@@ -5,6 +5,7 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.SavedTopicRecord
+import com.javlib.forum.data.model.SavedVideoRecord
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -21,6 +22,7 @@ class SessionStore(context: Context) {
     init {
         // Remove the obsolete copy without touching WebView's cookie store.
         if (prefs.contains("cached_cookies")) prefs.edit().remove("cached_cookies").apply()
+        if (prefs.contains("search_history")) prefs.edit().remove("search_history").apply()
     }
 
     var mirrorHost: String
@@ -122,8 +124,20 @@ class SessionStore(context: Context) {
         prefs.edit().putString(KEY_HISTORY, encodeTopicRecords(list)).apply()
     }
 
-    fun loadSearchHistory(): List<String> {
-        val raw = prefs.getString(KEY_SEARCH_HISTORY, null)
+    fun loadVideoBookmarks(): List<SavedVideoRecord> = decodeVideoRecords(prefs.getString(KEY_VIDEO_BOOKMARKS, null))
+
+    fun saveVideoBookmarks(list: List<SavedVideoRecord>) {
+        prefs.edit().putString(KEY_VIDEO_BOOKMARKS, encodeVideoRecords(list)).apply()
+    }
+
+    fun loadVideoHistory(): List<SavedVideoRecord> = decodeVideoRecords(prefs.getString(KEY_VIDEO_HISTORY, null))
+
+    fun saveVideoHistory(list: List<SavedVideoRecord>) {
+        prefs.edit().putString(KEY_VIDEO_HISTORY, encodeVideoRecords(list)).apply()
+    }
+
+    fun loadCatalogSearchHistory(): List<String> {
+        val raw = prefs.getString(KEY_CATALOG_SEARCH_HISTORY, null)
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
@@ -138,10 +152,10 @@ class SessionStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun saveSearchHistory(list: List<String>) {
+    fun saveCatalogSearchHistory(list: List<String>) {
         val arr = JSONArray()
         list.take(10).forEach { arr.put(it) }
-        prefs.edit().putString(KEY_SEARCH_HISTORY, arr.toString()).apply()
+        prefs.edit().putString(KEY_CATALOG_SEARCH_HISTORY, arr.toString()).apply()
     }
 
     private fun encodeTopicRecords(list: List<SavedTopicRecord>): String {
@@ -204,11 +218,55 @@ class SessionStore(context: Context) {
         private const val KEY_BLACKLIST_CSV = "blacklist_csv"
         private const val KEY_BOOKMARKS = "saved_bookmarks"
         private const val KEY_HISTORY = "saved_history"
-        private const val KEY_SEARCH_HISTORY = "search_history"
+        private const val KEY_VIDEO_BOOKMARKS = "saved_video_bookmarks"
+        private const val KEY_VIDEO_HISTORY = "saved_video_history"
+        private const val KEY_CATALOG_SEARCH_HISTORY = "catalog_search_history"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_ROOT_SILENT_INSTALL = "root_silent_install"
         private const val KEY_AUTO_SILENT_UPDATE = "auto_silent_update"
         private const val KEY_GITHUB_REPO = "github_repo_override"
     }
+}
+
+internal fun encodeVideoRecords(list: List<SavedVideoRecord>): String {
+    val arr = JSONArray()
+    list.forEach { rec ->
+        if (rec.videoId.isBlank()) return@forEach
+        arr.put(
+            JSONObject().apply {
+                put("videoId", rec.videoId)
+                put("code", rec.code)
+                put("title", rec.title)
+                put("coverUrl", rec.coverUrl)
+                put("releaseDate", rec.releaseDate)
+                put("score", rec.score)
+                put("updatedAt", rec.updatedAt)
+            }
+        )
+    }
+    return arr.toString()
+}
+
+internal fun decodeVideoRecords(raw: String?): List<SavedVideoRecord> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        val list = mutableListOf<SavedVideoRecord>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val vid = o.optString("videoId", "").trim()
+            if (vid.isEmpty()) continue
+            list += SavedVideoRecord(
+                videoId = vid,
+                code = o.optString("code", ""),
+                title = o.optString("title", "").ifBlank { vid },
+                coverUrl = o.optString("coverUrl", ""),
+                releaseDate = o.optString("releaseDate", ""),
+                score = o.optString("score", ""),
+                updatedAt = o.optLong("updatedAt", 0L)
+            )
+        }
+        list
+    }.getOrDefault(emptyList())
 }

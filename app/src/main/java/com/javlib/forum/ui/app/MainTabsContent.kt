@@ -112,6 +112,9 @@ fun MainTabContent(
         MainTab.SAVED -> LibraryScreen(
             bookmarks = sessionState.bookmarks,
             history = sessionState.history,
+            videoBookmarks = sessionState.videoBookmarks,
+            videoHistory = sessionState.videoHistory,
+            textOnlyMode = sessionState.textOnlyMode,
             isCheckingBookmarks = sessionState.isCheckingBookmarks,
             bookmarkCheckProgress = sessionState.bookmarkCheckProgress,
             onCheckBookmarksUpdates = { appStateStore.checkBookmarksUpdates() },
@@ -124,7 +127,16 @@ fun MainTabContent(
                 onOpenTopic(rec.topicId, rec.boardId, targetPage, rec.boardName)
             },
             onRemoveBookmark = { tid -> appStateStore.removeBookmark(tid) },
-            onClearHistory = { appStateStore.clearHistory() }
+            onClearHistory = { appStateStore.clearHistory() },
+            onOpenVideo = { rec ->
+                catalogViewModel.openVideo(
+                    videoId = rec.videoId,
+                    initialCode = rec.code,
+                    initialTitle = rec.title
+                )
+            },
+            onRemoveVideoBookmark = { vid -> appStateStore.removeVideoBookmark(vid) },
+            onClearVideoHistory = { appStateStore.clearVideoHistory() }
         )
 
         MainTab.PM -> PmScreen(
@@ -151,6 +163,7 @@ fun MainTabContent(
             onSwitchLanguage = onSwitchLanguage,
             onToggleDarkMode = { enabled -> appStateStore.toggleDarkMode(enabled) },
             onToggleTextOnly = { enabled -> appStateStore.toggleTextOnlyMode(enabled) },
+            onClearImageCacheFeedback = { msg -> appStateStore.showSnack(msg) },
             onLogout = { appStateStore.logoutAccount() },
             updateCoordinator = updateCoordinator
         )
