@@ -1,6 +1,6 @@
 # 开发进度（PROGRESS）
 
-> 当前基线版本：**`v1.2.6`**（`versionCode = 15`，功能 commit `91b247c`）
+> 当前基线版本：**`v1.3.0`**（`versionCode = 16`，功能 commit `3218ff0`）
 
 ## 已完成
 

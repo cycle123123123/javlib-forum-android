@@ -2,6 +2,13 @@
 
 所有重要版本变更记录均按时间倒序整理自 Git 历史与发布记录。
 
+## [v1.3.0] - 2026-12-29
+- **新增**：影片本地收藏与浏览足迹（在「收藏与足迹」页按「帖子 / 影片」分栏展示、支持无图模式与详情页右上角星标收藏），影片识别码搜索历史跨重启持久化（`0da8c34`）。
+- **新增**：影片详情页原生「想看 / 看过 / 拥有」状态切换（含实时人数）与 1–10 快速评分（`ajax_cv_favoriteadd.php` / `ajax_cv_favoriteremove.php` / `ajax_cv_review_edit.php`）；发表评论因上游图形验证码保留网页入口（`3218ff0`）。
+- **新增**：外观主题支持「跟随系统 / 浅色 / 深色」三态切换；「我的帐号」新增图片缓存占用统计与一键清理、本地数据 JSON 备份导出与合并恢复（SAF）（`0da8c34`、`bee02c1`）。
+- **优化与安全**：`MainActivity` 迁移至 Android 15 Edge-to-Edge（`enableEdgeToEdge`）；`AndroidManifest.xml` 关闭 `allowBackup` 防止隐私记录自动云备份；拆分 `CatalogScreen.kt` 至 `ui/screens/catalog/` 并统一 `IosColors.Indigo`；新增 GitHub Actions CI 工作流（`925e5e4`）。
+- **版本**：`APP_VERSION_NAME=1.3.0`、`APP_VERSION_CODE=16`。
+
 ## [v1.2.6] - 2026-12-28
 - **修复**：应用内检查更新在 GitHub REST API 返回 HTTP 403 / 429（共享代理 IP 限流）时，自动降级通过 GitHub 网页版 Release 重定向与 `expanded_assets` 获取最新版本与 APK 下载链接，绕开 60 次/小时匿名 API 限流（`91b247c`）。
 - **版本**：`APP_VERSION_NAME=1.2.6`、`APP_VERSION_CODE=15`。
