@@ -63,6 +63,40 @@ class VideoActionsTest {
     }
 
     @Test
+    fun parseVideoUserStatusIgnoresHiddenSmallDarkButton() {
+        val doc = Jsoup.parse(
+            """
+            <html><body>
+              <div id="video_favorite_edit">
+                <span id="subscribed" class="favoritetype">
+                  <button type="button" class="smalldarkbutton" style="display: none;">我已经许愿了</button>
+                  <button type="button" class="smallbutton">我想要</button>
+                  (<a href="userswanted.php?v=jav1">1035</a>)
+                </span>
+                <span id="watched" class="favoritetype">
+                  <button type="button" class="smalldarkbutton" style="display: inline;">看过了</button>
+                  <button type="button" class="smallbutton" style="display: none;">看过了</button>
+                  (<a href="userswatched.php?v=jav1">368</a>)
+                </span>
+                <span id="owned" class="favoritetype">
+                  <button type="button" class="smalldarkbutton" style="display:none">已拥有</button>
+                  <button type="button" class="smallbutton">已拥有</button>
+                  (<a href="usersowned.php?v=jav1">438</a>)
+                </span>
+              </div>
+            </body></html>
+            """.trimIndent()
+        )
+        val status = CatalogParser.parseVideoUserStatus(doc)
+        assertFalse(status.wanted)
+        assertEquals(1035, status.wantedCount)
+        assertTrue(status.watched)
+        assertEquals(368, status.watchedCount)
+        assertFalse(status.owned)
+        assertEquals(438, status.ownedCount)
+    }
+
+    @Test
     fun parseVideoFavoriteAjaxResponseHandlesSuccessLoginAndErrors() {
         val ok = parseVideoFavoriteAjaxResponse("""{"ERROR":1}""")
         assertTrue(ok.ok)

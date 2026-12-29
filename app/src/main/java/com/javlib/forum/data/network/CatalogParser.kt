@@ -273,6 +273,13 @@ object CatalogParser {
         return fallbackVideoId
     }
 
+    private fun isFavoriteSpanMarked(span: Element?): Boolean {
+        span ?: return false
+        val darkBtn = span.selectFirst(".smalldarkbutton") ?: return false
+        val style = darkBtn.attr("style").replace(" ", "").lowercase()
+        return !style.contains("display:none")
+    }
+
     internal fun parseVideoUserStatus(doc: Document): VideoUserStatus {
         val favRoot = doc.selectFirst("#video_favorite_edit")
         val subscribed = favRoot?.selectFirst("#subscribed")
@@ -284,11 +291,11 @@ object CatalogParser {
             ?.toIntOrNull()
             ?.takeIf { it in 1..10 }
         return VideoUserStatus(
-            wanted = subscribed?.selectFirst(".smalldarkbutton") != null,
+            wanted = isFavoriteSpanMarked(subscribed),
             wantedCount = subscribed?.selectFirst("a")?.text()?.trim()?.toIntOrNull() ?: 0,
-            watched = watched?.selectFirst(".smalldarkbutton") != null,
+            watched = isFavoriteSpanMarked(watched),
             watchedCount = watched?.selectFirst("a")?.text()?.trim()?.toIntOrNull() ?: 0,
-            owned = owned?.selectFirst(".smalldarkbutton") != null,
+            owned = isFavoriteSpanMarked(owned),
             ownedCount = owned?.selectFirst("a")?.text()?.trim()?.toIntOrNull() ?: 0,
             userScore = userScore
         )
