@@ -10,6 +10,7 @@ import com.javlib.forum.data.model.VideoComment
 import com.javlib.forum.data.model.VideoDetail
 import com.javlib.forum.data.model.VideoItem
 import com.javlib.forum.data.model.VideoListPage
+import com.javlib.forum.data.model.VideoUserStatus
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
@@ -212,6 +213,8 @@ object CatalogParser {
         val reviews = parseCommentsFromSection(doc.selectFirst("#video_reviews"))
         val comments = parseCommentsFromSection(doc.selectFirst("#video_comments"))
         val previewImages = parsePreviewImages(doc, baseOrigin)
+        val ajaxId = parseVideoAjaxId(doc, videoId)
+        val userStatus = parseVideoUserStatus(doc)
 
         return VideoDetail(
             videoId = videoId,
@@ -228,7 +231,43 @@ object CatalogParser {
             cast = cast,
             reviews = reviews,
             comments = comments,
-            previewImages = previewImages
+            previewImages = previewImages,
+            ajaxId = ajaxId,
+            userStatus = userStatus
+        )
+    }
+
+    private val ajaxIdRegex = Regex("""\${'$'}ajaxid\s*=\s*['"]?([A-Za-z0-9_-]+)['"]?""")
+
+    internal fun parseVideoAjaxId(doc: Document, fallbackVideoId: String): String {
+        for (script in doc.select("script")) {
+            val match = ajaxIdRegex.find(script.data())
+            if (match != null) {
+                val id = match.groupValues[1].trim()
+                if (id.isNotEmpty()) return id
+            }
+        }
+        return fallbackVideoId
+    }
+
+    internal fun parseVideoUserStatus(doc: Document): VideoUserStatus {
+        val favRoot = doc.selectFirst("#video_favorite_edit")
+        val subscribed = favRoot?.selectFirst("#subscribed")
+        val watched = favRoot?.selectFirst("#watched")
+        val owned = favRoot?.selectFirst("#owned")
+        val userScore = doc.selectFirst("#video_review input[type=radio][checked]")
+            ?.attr("value")
+            ?.trim()
+            ?.toIntOrNull()
+            ?.takeIf { it in 1..10 }
+        return VideoUserStatus(
+            wanted = subscribed?.selectFirst(".smalldarkbutton") != null,
+            wantedCount = subscribed?.selectFirst("a")?.text()?.trim()?.toIntOrNull() ?: 0,
+            watched = watched?.selectFirst(".smalldarkbutton") != null,
+            watchedCount = watched?.selectFirst("a")?.text()?.trim()?.toIntOrNull() ?: 0,
+            owned = owned?.selectFirst(".smalldarkbutton") != null,
+            ownedCount = owned?.selectFirst("a")?.text()?.trim()?.toIntOrNull() ?: 0,
+            userScore = userScore
         )
     }
 

@@ -17,7 +17,7 @@
 
 - [x] 影片本地收藏与浏览历史（在「收藏与足迹」标签页按「帖子 / 影片」分栏展示，并支持影片搜索历史持久化）。
 - [ ] 考虑为桌面端 `search.php` 的常用筛选条件（标题/演员/多标签）补齐原生 Compose 搜索抽屉。
-- [ ] 排查并验证是否可通过原生 AJAX 支持影片评分与想看/看过/拥有标记。
+- [x] 通过原生 AJAX 支持影片评分与想看/看过/拥有标记（`ajax_cv_favoriteadd.php` / `ajax_cv_favoriteremove.php` / `ajax_cv_review_edit.php`）；发表评论因上游图形验证码 `img_confirmobj.php` 保留网页入口。
 - [x] 迁移 `MainActivity.kt` 中 `statusBarColor` / `navigationBarColor` 废弃 API 告警（Edge-to-Edge）。
 
 ## 已知问题与上游限制
@@ -31,6 +31,7 @@
 
 | 时间 | 范围 | 命令 / 环境 | 结果 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-29 | 原生影片想看/看过/拥有与 1–10 评分 AJAX | `.\gradlew.bat testDebugUnitTest assembleDebug` | 29 suites / 221 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 拆分 `CatalogScreen.kt` 至 `ui/screens/catalog/` + 统一 `IosColors.Indigo` | `.\gradlew.bat testDebugUnitTest assembleDebug` | 28 suites / 217 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 三态主题模式、本地 JSON 备份导出/导入、`allowBackup="false"` | `.\gradlew.bat testDebugUnitTest assembleDebug` | 28 suites / 217 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 影片收藏/足迹、搜索历史持久化、Edge-to-Edge、缓存清理、CI | `.\gradlew.bat testDebugUnitTest assembleDebug` | 26 suites / 211 项单测通过，0 失败，Debug 构建成功 |

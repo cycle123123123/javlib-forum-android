@@ -5,12 +5,15 @@ import com.javlib.forum.data.model.CatalogSection
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoDetail
+import com.javlib.forum.data.model.VideoFavoriteType
 import com.javlib.forum.data.model.VideoListPage
 import com.javlib.forum.data.model.VideoSearchResult
+import org.json.JSONObject
 import org.jsoup.nodes.Document
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 class CatalogRepository(
     val sessionStore: SessionStore,
@@ -146,6 +149,104 @@ class CatalogRepository(
                 finalUrl = resp.finalUrl
             )
         }
+    }
+
+    suspend fun toggleVideoFavoriteStatus(
+        ajaxId: String,
+        type: VideoFavoriteType,
+        currentlyMarked: Boolean
+    ) {
+        val cleanId = ajaxId.trim()
+        if (cleanId.isEmpty()) throw IOException("缺少影片标识")
+        val endpoint = if (currentlyMarked) "../ajax/ajax_cv_favoriteremove.php" else "../ajax/ajax_cv_favoriteadd.php"
+        val url = sessionStore.buildUrl(endpoint)
+        val resp = webEngine.fetch(
+            url = url,
+            postForm = mapOf(
+                "type" to type.typeCode.toString(),
+                "targetid" to cleanId
+            )
+        )
+        if (ForumParser.isCloudflareChallenge(resp.body)) {
+            throw CloudflareChallengeException(url)
+        }
+        val parsed = parseVideoFavoriteAjaxResponse(resp.body)
+        if (parsed.needsLogin) throw LoginRequiredException(parsed.message)
+        if (!parsed.ok) throw IOException(parsed.message)
+    }
+
+    suspend fun submitVideoRating(ajaxId: String, score: Int): String? {
+        val cleanId = ajaxId.trim()
+        if (cleanId.isEmpty()) throw IOException("缺少影片标识")
+        val safeScore = score.coerceIn(1, 10)
+        val url = sessionStore.buildUrl("../ajax/ajax_cv_review_edit.php")
+        val resp = webEngine.fetch(
+            url = url,
+            postForm = mapOf(
+                "lang" to sessionStore.languagePath,
+                "targetid" to cleanId,
+                "score" to safeScore.toString()
+            )
+        )
+        if (ForumParser.isCloudflareChallenge(resp.body)) {
+            throw CloudflareChallengeException(url)
+        }
+        val parsed = parseVideoRatingAjaxResponse(resp.body)
+        if (parsed.needsLogin) throw LoginRequiredException(parsed.message)
+        if (!parsed.ok) throw IOException(parsed.message)
+        return parsed.updatedScore
+    }
+}
+
+internal data class VideoFavoriteAjaxResult(
+    val ok: Boolean,
+    val needsLogin: Boolean = false,
+    val message: String = ""
+)
+
+internal fun parseVideoFavoriteAjaxResponse(body: String): VideoFavoriteAjaxResult {
+    return runCatching {
+        val obj = JSONObject(body)
+        val error = obj.optInt("ERROR", 0)
+        when {
+            error > 0 -> VideoFavoriteAjaxResult(ok = true)
+            error == -2 -> VideoFavoriteAjaxResult(ok = false, needsLogin = true, message = "请先登录后再标记影片状态")
+            else -> VideoFavoriteAjaxResult(ok = false, message = "操作失败，请稍后重试")
+        }
+    }.getOrElse {
+        VideoFavoriteAjaxResult(ok = false, message = "响应解析失败，请稍后重试")
+    }
+}
+
+internal data class VideoRatingAjaxResult(
+    val ok: Boolean,
+    val needsLogin: Boolean = false,
+    val updatedScore: String? = null,
+    val message: String = ""
+)
+
+internal fun parseVideoRatingAjaxResponse(body: String): VideoRatingAjaxResult {
+    return runCatching {
+        val obj = JSONObject(body)
+        val error = obj.optInt("ERROR", 0)
+        when {
+            error > 0 -> {
+                val rawScore = obj.optString("SCORE", "").trim()
+                val formattedScore = rawScore.toDoubleOrNull()?.let {
+                    String.format(Locale.US, "%.2f", it / 10.0)
+                }
+                VideoRatingAjaxResult(ok = true, updatedScore = formattedScore)
+            }
+            error == -2 || error == -21 -> VideoRatingAjaxResult(
+                ok = false,
+                needsLogin = true,
+                message = "请先登录后再评分"
+            )
+            error == -6 -> VideoRatingAjaxResult(ok = false, message = "操作过于频繁，请稍后再试")
+            else -> VideoRatingAjaxResult(ok = false, message = "评分提交失败，请稍后重试")
+        }
+    }.getOrElse {
+        VideoRatingAjaxResult(ok = false, message = "响应解析失败，请稍后重试")
     }
 }
 

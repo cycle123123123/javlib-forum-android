@@ -56,6 +56,8 @@ fun VideoDetailLayer(
             mirrorHost = mirrorHost,
             isBookmarked = isBookmarked,
             onToggleBookmark = onToggleBookmark,
+            onToggleFavorite = { type -> catalogViewModel.toggleVideoFavorite(type) },
+            onSubmitRating = { score -> catalogViewModel.submitVideoRating(score) },
             onBack = { catalogViewModel.closeTopOverlay() },
             onRefresh = { catalogViewModel.refreshCurrentVideo() },
             onOpenSubList = { target -> catalogViewModel.openSubList(target) },

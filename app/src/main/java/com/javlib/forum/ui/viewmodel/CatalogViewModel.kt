@@ -10,6 +10,7 @@ import com.javlib.forum.data.model.CatalogSection
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoDetail
+import com.javlib.forum.data.model.VideoFavoriteType
 import com.javlib.forum.data.model.VideoListPage
 import com.javlib.forum.data.model.VideoSearchResult
 import com.javlib.forum.data.network.CloudflareChallengeException
@@ -47,6 +48,8 @@ data class VideoDetailState(
     val isLoading: Boolean = false,
     val error: String? = null,
     val isCloudflareError: Boolean = false,
+    val activeFavoriteAction: VideoFavoriteType? = null,
+    val isSubmittingRating: Boolean = false,
     val entryId: String = UUID.randomUUID().toString()
 )
 
@@ -536,6 +539,108 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     fun refreshCurrentVideo() {
         if (_uiState.value.activeVideoDetail == null) return
         loadTopVideoDetail()
+    }
+
+    fun toggleVideoFavorite(type: VideoFavoriteType) {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
+        val top = _uiState.value.activeVideoDetail ?: return
+        val detail = top.detail ?: return
+        if (top.activeFavoriteAction != null) return
+        val expectedDepth = _uiState.value.videoDetailStack.size
+        val targetId = detail.ajaxId.ifBlank { detail.videoId }
+        val currentlyMarked = detail.userStatus.isMarked(type)
+        val nextMarked = !currentlyMarked
+
+        updateTopVideoDetail { it.copy(activeFavoriteAction = type) }
+        viewModelScope.launch {
+            try {
+                catalogRepo.toggleVideoFavoriteStatus(
+                    ajaxId = targetId,
+                    type = type,
+                    currentlyMarked = currentlyMarked
+                )
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { state ->
+                        val curDetail = state.detail ?: return@updateTopVideoDetail state
+                        state.copy(
+                            detail = curDetail.copy(
+                                userStatus = curDetail.userStatus.withToggled(type, nextMarked)
+                            ),
+                            activeFavoriteAction = null
+                        )
+                    }
+                    appStateStore.showSnack(
+                        if (nextMarked) "已标记为${type.label}" else "已取消${type.label}"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(activeFavoriteAction = null) }
+                }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(activeFavoriteAction = null) }
+                }
+                appStateStore.showSnack(e.message ?: "请先登录")
+                appStateStore.openLoginWebView()
+            } catch (e: Exception) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(activeFavoriteAction = null) }
+                }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "操作失败，请稍后重试")
+            }
+        }
+    }
+
+    fun submitVideoRating(score: Int) {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
+        val top = _uiState.value.activeVideoDetail ?: return
+        val detail = top.detail ?: return
+        if (top.isSubmittingRating) return
+        val safeScore = score.coerceIn(1, 10)
+        val expectedDepth = _uiState.value.videoDetailStack.size
+        val targetId = detail.ajaxId.ifBlank { detail.videoId }
+
+        updateTopVideoDetail { it.copy(isSubmittingRating = true) }
+        viewModelScope.launch {
+            try {
+                val updatedScore = catalogRepo.submitVideoRating(targetId, safeScore)
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { state ->
+                        val curDetail = state.detail ?: return@updateTopVideoDetail state
+                        state.copy(
+                            detail = curDetail.copy(
+                                score = updatedScore ?: curDetail.score,
+                                userStatus = curDetail.userStatus.copy(userScore = safeScore)
+                            ),
+                            isSubmittingRating = false
+                        )
+                    }
+                    appStateStore.showSnack("已提交评分：$safeScore 分")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isSubmittingRating = false) }
+                }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isSubmittingRating = false) }
+                }
+                appStateStore.showSnack(e.message ?: "请先登录")
+                appStateStore.openLoginWebView()
+            } catch (e: Exception) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isSubmittingRating = false) }
+                }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "评分失败，请稍后重试")
+            }
+        }
     }
 
     private fun updateTopVideoDetail(transform: (VideoDetailState) -> VideoDetailState) {

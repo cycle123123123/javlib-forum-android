@@ -56,6 +56,49 @@ data class PreviewImage(
     val fullUrl: String
 )
 
+enum class VideoFavoriteType(val typeCode: Int, val label: String) {
+    WANTED(3, "想看"),
+    WATCHED(1, "看过"),
+    OWNED(2, "拥有")
+}
+
+data class VideoUserStatus(
+    val wanted: Boolean = false,
+    val wantedCount: Int = 0,
+    val watched: Boolean = false,
+    val watchedCount: Int = 0,
+    val owned: Boolean = false,
+    val ownedCount: Int = 0,
+    val userScore: Int? = null
+) {
+    fun isMarked(type: VideoFavoriteType): Boolean = when (type) {
+        VideoFavoriteType.WANTED -> wanted
+        VideoFavoriteType.WATCHED -> watched
+        VideoFavoriteType.OWNED -> owned
+    }
+
+    fun countOf(type: VideoFavoriteType): Int = when (type) {
+        VideoFavoriteType.WANTED -> wantedCount
+        VideoFavoriteType.WATCHED -> watchedCount
+        VideoFavoriteType.OWNED -> ownedCount
+    }
+
+    fun withToggled(type: VideoFavoriteType, marked: Boolean): VideoUserStatus = when (type) {
+        VideoFavoriteType.WANTED -> copy(
+            wanted = marked,
+            wantedCount = (wantedCount + if (marked) 1 else -1).coerceAtLeast(0)
+        )
+        VideoFavoriteType.WATCHED -> copy(
+            watched = marked,
+            watchedCount = (watchedCount + if (marked) 1 else -1).coerceAtLeast(0)
+        )
+        VideoFavoriteType.OWNED -> copy(
+            owned = marked,
+            ownedCount = (ownedCount + if (marked) 1 else -1).coerceAtLeast(0)
+        )
+    }
+}
+
 data class VideoDetail(
     val videoId: String,
     val code: String,
@@ -71,7 +114,9 @@ data class VideoDetail(
     val cast: List<NamedRef>,
     val reviews: List<VideoComment>,
     val comments: List<VideoComment>,
-    val previewImages: List<PreviewImage> = emptyList()
+    val previewImages: List<PreviewImage> = emptyList(),
+    val ajaxId: String = "",
+    val userStatus: VideoUserStatus = VideoUserStatus()
 )
 
 data class GenreGroup(

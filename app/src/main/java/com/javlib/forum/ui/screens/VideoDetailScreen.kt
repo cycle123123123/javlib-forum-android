@@ -75,6 +75,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.VideoComment
+import com.javlib.forum.data.model.VideoFavoriteType
 import com.javlib.forum.data.network.CatalogParser
 import com.javlib.forum.data.network.videoDetailPath
 import com.javlib.forum.ui.screens.topic.FullScreenImageDialog
@@ -104,6 +105,8 @@ fun VideoDetailScreen(
     mirrorHost: String,
     isBookmarked: Boolean = false,
     onToggleBookmark: () -> Unit = {},
+    onToggleFavorite: (VideoFavoriteType) -> Unit = {},
+    onSubmitRating: (Int) -> Unit = {},
     onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenVerify: () -> Unit,
@@ -481,13 +484,109 @@ fun VideoDetailScreen(
                     }
 
                     item {
-                        Button(
-                            onClick = { onOpenWebView(headerTitle, videoDetailPath(state.videoId)) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = IosColors.Blue)
-                        ) {
-                            Text("在网页中评分 / 收藏 / 评论", fontWeight = FontWeight.SemiBold)
+                        IosGroupedCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    VideoFavoriteType.entries.forEach { favType ->
+                                        val marked = detail.userStatus.isMarked(favType)
+                                        val count = detail.userStatus.countOf(favType)
+                                        val busy = state.activeFavoriteAction == favType
+                                        val bg = when {
+                                            marked && favType == VideoFavoriteType.WANTED -> IosColors.OrangeSoft
+                                            marked -> IosColors.BlueSoft
+                                            else -> IosColors.Fill
+                                        }
+                                        val fg = when {
+                                            marked && favType == VideoFavoriteType.WANTED -> IosColors.Orange
+                                            marked -> IosColors.Blue
+                                            else -> IosColors.SecondaryLabel
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(bg)
+                                                .clickable(enabled = state.activeFavoriteAction == null) {
+                                                    onToggleFavorite(favType)
+                                                }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    busy -> "${favType.label}…"
+                                                    count > 0 -> "${favType.label} ($count)"
+                                                    else -> favType.label
+                                                },
+                                                color = fg,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (marked) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (state.isSubmittingRating) {
+                                            "正在提交评分…"
+                                        } else {
+                                            detail.userStatus.userScore?.let { "我的评分：$it / 10" } ?: "快速评分 (1–10)"
+                                        },
+                                        color = IosColors.Muted,
+                                        fontSize = 12.sp
+                                    )
+                                    Text(
+                                        text = "在网页中评论 / 查看 ›",
+                                        color = IosColors.Blue,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.clickable {
+                                            onOpenWebView(headerTitle, videoDetailPath(state.videoId))
+                                        }
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    (1..10).forEach { score ->
+                                        val selected = detail.userStatus.userScore == score
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (selected) IosColors.OrangeSoft else IosColors.Fill)
+                                                .clickable(enabled = !state.isSubmittingRating) {
+                                                    onSubmitRating(score)
+                                                }
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = score.toString(),
+                                                color = if (selected) IosColors.Orange else IosColors.SecondaryLabel,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
