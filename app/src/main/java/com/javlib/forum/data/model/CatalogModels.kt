@@ -180,6 +180,13 @@ data class VideoUserStatus(
     }
 }
 
+data class VideoCommentPage(
+    val items: List<VideoComment>,
+    val currentPage: Int,
+    val totalPages: Int,
+    val hasNextPage: Boolean
+)
+
 data class VideoDetail(
     val videoId: String,
     val code: String,
@@ -197,7 +204,9 @@ data class VideoDetail(
     val comments: List<VideoComment>,
     val previewImages: List<PreviewImage> = emptyList(),
     val ajaxId: String = "",
-    val userStatus: VideoUserStatus = VideoUserStatus()
+    val userStatus: VideoUserStatus = VideoUserStatus(),
+    val hasMoreReviews: Boolean = false,
+    val hasMoreComments: Boolean = false
 )
 
 data class GenreGroup(

@@ -107,6 +107,9 @@ fun VideoDetailScreen(
     onToggleBookmark: () -> Unit = {},
     onToggleFavorite: (VideoFavoriteType) -> Unit = {},
     onSubmitRating: (Int) -> Unit = {},
+    onLoadMoreComments: () -> Unit = {},
+    onLoadMoreReviews: () -> Unit = {},
+    onToggleAllLanguages: () -> Unit = {},
     onOpenVideo: (videoId: String) -> Unit = {},
     onOpenWebView: (title: String, relativeOrFullUrl: String) -> Unit,
     onOpenVerify: () -> Unit,
@@ -241,6 +244,14 @@ fun VideoDetailScreen(
                                 selectedTab = selectedCommentTab,
                                 selectedSort = selectedCommentSort,
                                 mirrorHost = mirrorHost,
+                                allLanguages = state.allLanguagesComments,
+                                hasMoreReviews = state.reviewsHasMore,
+                                hasMoreComments = state.commentsHasMore,
+                                isLoadingMoreReviews = state.isLoadingMoreReviews,
+                                isLoadingMoreComments = state.isLoadingMoreComments,
+                                onToggleAllLanguages = onToggleAllLanguages,
+                                onLoadMoreReviews = onLoadMoreReviews,
+                                onLoadMoreComments = onLoadMoreComments,
                                 onSelectTab = { tab ->
                                     selectedCommentTab = tab
                                     if (bottomSheetState.currentValue != SheetValue.Expanded) {
@@ -464,7 +475,7 @@ fun VideoDetailScreen(
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Text(
-                                                text = "评论 ($totalCommentCount)",
+                                                text = "评论 ($totalCommentCount${if (state.commentsHasMore || state.reviewsHasMore) "+" else ""})",
                                                 color = IosColors.SecondaryLabel,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold

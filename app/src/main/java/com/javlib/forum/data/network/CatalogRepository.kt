@@ -8,6 +8,7 @@ import com.javlib.forum.data.model.ComboLookupOption
 import com.javlib.forum.data.model.ComboSearchDraft
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.StarListPage
+import com.javlib.forum.data.model.VideoCommentPage
 import com.javlib.forum.data.model.VideoDetail
 import com.javlib.forum.data.model.VideoFavoriteType
 import com.javlib.forum.data.model.VideoListPage
@@ -154,6 +155,30 @@ class CatalogRepository(
                 baseOrigin = baseOrigin,
                 finalUrl = resp.finalUrl
             )
+        }
+    }
+
+    suspend fun fetchVideoCommentsPage(
+        videoId: String,
+        page: Int = 1,
+        allLanguages: Boolean = false
+    ): VideoCommentPage {
+        val safePage = page.coerceAtLeast(1)
+        val mode = if (allLanguages) 2 else 1
+        return readCatalogPage("videocomments.php?v=${enc(videoId)}&mode=$mode&page=$safePage") { doc, _ ->
+            CatalogParser.parseVideoCommentPage(doc, safePage, isReviews = false)
+        }
+    }
+
+    suspend fun fetchVideoReviewsPage(
+        videoId: String,
+        page: Int = 1,
+        allLanguages: Boolean = false
+    ): VideoCommentPage {
+        val safePage = page.coerceAtLeast(1)
+        val mode = if (allLanguages) 2 else 1
+        return readCatalogPage("videoreviews.php?v=${enc(videoId)}&mode=$mode&page=$safePage") { doc, _ ->
+            CatalogParser.parseVideoCommentPage(doc, safePage, isReviews = true)
         }
     }
 

@@ -7,6 +7,7 @@ import com.javlib.forum.data.model.PreviewImage
 import com.javlib.forum.data.model.StarItem
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoComment
+import com.javlib.forum.data.model.VideoCommentPage
 import com.javlib.forum.data.model.VideoDetail
 import com.javlib.forum.data.model.VideoItem
 import com.javlib.forum.data.model.VideoListPage
@@ -212,6 +213,10 @@ object CatalogParser {
 
         val reviews = parseCommentsFromSection(doc.selectFirst("#video_reviews"))
         val comments = parseCommentsFromSection(doc.selectFirst("#video_comments"))
+        val hasMoreReviews = doc.selectFirst("#video_reviews_all a, #video_reviews_alllang a") != null ||
+            reviews.size >= 3
+        val hasMoreComments = doc.selectFirst("#video_comments_all a, #video_comments_alllang a") != null ||
+            comments.size >= 10
         val previewImages = parsePreviewImages(doc, baseOrigin)
         val ajaxId = parseVideoAjaxId(doc, videoId)
         val userStatus = parseVideoUserStatus(doc)
@@ -233,7 +238,25 @@ object CatalogParser {
             comments = comments,
             previewImages = previewImages,
             ajaxId = ajaxId,
-            userStatus = userStatus
+            userStatus = userStatus,
+            hasMoreReviews = hasMoreReviews,
+            hasMoreComments = hasMoreComments
+        )
+    }
+
+    internal fun parseVideoCommentPage(
+        doc: Document,
+        page: Int,
+        isReviews: Boolean
+    ): VideoCommentPage {
+        val container = doc.selectFirst(if (isReviews) "#video_reviews" else "#video_comments") ?: doc.body()
+        val items = parseCommentsFromSection(container)
+        val (currentPage, totalPages, hasNext) = parsePagination(doc, page.coerceAtLeast(1))
+        return VideoCommentPage(
+            items = items,
+            currentPage = currentPage,
+            totalPages = totalPages,
+            hasNextPage = hasNext
         )
     }
 
@@ -333,15 +356,24 @@ object CatalogParser {
 
     private fun parseCommentsFromSection(container: Element?): List<VideoComment> {
         container ?: return emptyList()
-        val tables = container.select("table.comment")
+        val tables = container.select("table.comment, table.review")
         val out = mutableListOf<VideoComment>()
         for (table in tables) {
             val author = table.selectFirst("td.info div.userid a, td.info div.userid, span.userid a, td.userid a, td.userid")
                 ?.text()?.trim().orEmpty()
             val date = table.selectFirst("td.info div.date, td.date, span.date")
                 ?.text()?.trim().orEmpty()
-            val score = table.selectFirst("span.score")
+            val spanScore = table.selectFirst("span.score")
                 ?.text()?.trim()?.removePrefix("(")?.removeSuffix(")")?.trim().orEmpty()
+            val score = spanScore.ifBlank {
+                val ratingEl = table.selectFirst("td.info div[class^=rating], div[class^=rating]")
+                val fromTitle = ratingEl?.attr("title")?.trim().orEmpty()
+                fromTitle.ifBlank {
+                    ratingEl?.className()?.let { cls ->
+                        Regex("""rating(\d+)""").find(cls)?.groupValues?.get(1)
+                    }.orEmpty()
+                }
+            }
             val rawTextarea = table.selectFirst("td.t textarea.hidden, textarea.hidden")
                 ?.text()?.trim()
                 ?.takeIf { it.isNotEmpty() }

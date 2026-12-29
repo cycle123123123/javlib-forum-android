@@ -163,6 +163,85 @@ class CatalogParserTest {
     }
 
     @Test
+    fun `parseVideoDetail parses table review with rating class and pagination flags`() {
+        val html = """
+            <html><body>
+              <div id="video_title"><h3 class="post-title text"><a href="./?v=javme3yc3i">MIKR-140 Sample</a></h3></div>
+              <div id="video_reviews">
+                <table id="review_34621965" class="review"><tbody>
+                  <tr>
+                    <td class="info">
+                      <div class="rating10" title="10">&nbsp;</div>
+                      <div class="userid"><a href="user.php?u=reviewer1">reviewer1</a></div>
+                    </td>
+                    <td class="t"><div class="text">Amazing cinematography</div></td>
+                  </tr>
+                  <tr><td class="date">2026-12-15 11:40:30</td></tr>
+                </tbody></table>
+                <div id="video_reviews_all"><a href="videoreviews.php?v=javme3yc3i">阅读所有评论</a></div>
+              </div>
+              <div id="video_comments">
+                <div id="video_comments_all"><a href="videocomments.php?v=javme3yc3i">阅读所有文章</a></div>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        val detail = CatalogParser.parseVideoDetail(
+            doc = Jsoup.parse(html),
+            fallbackVideoId = "javme3yc3i",
+            baseOrigin = baseOrigin,
+            finalUrl = "https://www.f101w.com/cn/?v=javme3yc3i"
+        )
+        assertEquals(1, detail.reviews.size)
+        assertEquals("reviewer1", detail.reviews[0].author)
+        assertEquals("10", detail.reviews[0].score)
+        assertEquals("2026-12-15 11:40:30", detail.reviews[0].date)
+        assertEquals("Amazing cinematography", detail.reviews[0].content)
+        assertTrue(detail.hasMoreReviews)
+        assertTrue(detail.hasMoreComments)
+    }
+
+    @Test
+    fun `parseVideoCommentPage handles multi-page comments and single-page reviews`() {
+        val commentsHtml = """
+            <html><body>
+              <div id="video_comments">
+                <table id="comment_1" class="comment"><tbody>
+                  <tr><td class="info"><div class="userid"><a href="user.php?u=u1">u1</a></div></td><td class="t"><div class="text">c1</div></td></tr>
+                  <tr><td class="date">2026-12-01</td></tr>
+                </tbody></table>
+              </div>
+              <div class="page_selector">
+                <span class="page current">1</span>
+                <a class="page" href="/cn/videocomments.php?v=jav1&amp;page=2">2</a>
+                <a class="page next" href="/cn/videocomments.php?v=jav1&amp;page=2">下一页</a>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val cPage = CatalogParser.parseVideoCommentPage(Jsoup.parse(commentsHtml), page = 1, isReviews = false)
+        assertEquals(1, cPage.items.size)
+        assertEquals("u1", cPage.items[0].author)
+        assertEquals(2, cPage.totalPages)
+        assertTrue(cPage.hasNextPage)
+
+        val reviewsHtml = """
+            <html><body>
+              <div id="video_reviews">
+                <table id="review_1" class="review"><tbody>
+                  <tr><td class="info"><div class="rating9" title="9"></div><div class="userid"><a href="user.php?u=r1">r1</a></div></td><td class="t"><div class="text">great</div></td></tr>
+                  <tr><td class="date">2026-12-02</td></tr>
+                </tbody></table>
+              </div>
+              <div class="page_selector"></div>
+            </body></html>
+        """.trimIndent()
+        val rPage = CatalogParser.parseVideoCommentPage(Jsoup.parse(reviewsHtml), page = 1, isReviews = true)
+        assertEquals(1, rPage.items.size)
+        assertEquals("9", rPage.items[0].score)
+        assertFalse(rPage.hasNextPage)
+    }
+
+    @Test
     fun `parseGenres handles grouped and flat layouts`() {
         val groupedHtml = """
             <div id="genres">

@@ -90,6 +90,14 @@ internal fun VideoCommentsBottomSheetContent(
     selectedTab: VideoCommentTab,
     selectedSort: VideoCommentSort,
     mirrorHost: String,
+    allLanguages: Boolean = false,
+    hasMoreReviews: Boolean = false,
+    hasMoreComments: Boolean = false,
+    isLoadingMoreReviews: Boolean = false,
+    isLoadingMoreComments: Boolean = false,
+    onToggleAllLanguages: () -> Unit = {},
+    onLoadMoreReviews: () -> Unit = {},
+    onLoadMoreComments: () -> Unit = {},
     onSelectTab: (VideoCommentTab) -> Unit,
     onSelectSort: (VideoCommentSort) -> Unit,
     onHeaderClick: () -> Unit,
@@ -208,6 +216,24 @@ internal fun VideoCommentsBottomSheetContent(
                 color = IosColors.SecondaryLabel
             )
             Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (allLanguages) IosColors.BlueSoft else IosColors.Fill)
+                    .clickable(enabled = !isLoadingMoreComments && !isLoadingMoreReviews) {
+                        onToggleAllLanguages()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (allLanguages) "全部语言" else "当前语言",
+                    fontSize = 11.sp,
+                    fontWeight = if (allLanguages) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (allLanguages) IosColors.Blue else IosColors.SecondaryLabel
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -239,21 +265,36 @@ internal fun VideoCommentsBottomSheetContent(
         IosHairline()
 
         if (entries.isEmpty()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentAlignment = Alignment.Center
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = when (selectedTab) {
-                        VideoCommentTab.ALL -> "暂无影评与评论"
-                        VideoCommentTab.REVIEWS -> "暂无影评"
-                        VideoCommentTab.COMMENTS -> "暂无评论"
+                    text = when {
+                        isLoadingMoreComments || isLoadingMoreReviews -> "加载中…"
+                        selectedTab == VideoCommentTab.ALL -> "暂无影评与评论"
+                        selectedTab == VideoCommentTab.REVIEWS -> "暂无影评"
+                        else -> "暂无评论"
                     },
                     color = IosColors.Muted,
                     fontSize = 14.sp
                 )
+                if (!allLanguages && !isLoadingMoreComments && !isLoadingMoreReviews) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "切换全部语言查看 ›",
+                        color = IosColors.Blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggleAllLanguages)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
         } else {
             LazyColumn(
@@ -279,6 +320,57 @@ internal fun VideoCommentsBottomSheetContent(
                         onOpenVideo = onOpenVideo,
                         onOpenWebView = onOpenWebView
                     )
+                }
+                val showLoadMoreReviews = (selectedTab == VideoCommentTab.ALL || selectedTab == VideoCommentTab.REVIEWS) &&
+                    (hasMoreReviews || isLoadingMoreReviews)
+                val showLoadMoreComments = (selectedTab == VideoCommentTab.ALL || selectedTab == VideoCommentTab.COMMENTS) &&
+                    (hasMoreComments || isLoadingMoreComments)
+                if (showLoadMoreReviews || showLoadMoreComments) {
+                    item(key = "load_more_footer") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (showLoadMoreReviews) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(IosColors.OrangeSoft)
+                                        .clickable(enabled = !isLoadingMoreReviews, onClick = onLoadMoreReviews)
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isLoadingMoreReviews) "加载影评中…" else "加载更多影评",
+                                        color = IosColors.Orange,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            if (showLoadMoreComments) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(IosColors.BlueSoft)
+                                        .clickable(enabled = !isLoadingMoreComments, onClick = onLoadMoreComments)
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isLoadingMoreComments) "加载评论中…" else "加载更多评论",
+                                        color = IosColors.Blue,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

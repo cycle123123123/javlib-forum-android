@@ -31,6 +31,7 @@
 
 | 时间 | 范围 | 命令 / 环境 | 结果 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-29 | 修复影评 `table.review` 解析 + 评论/影评 `videocomments.php` 分页与全部语言切换 | `.\gradlew.bat testDebugUnitTest assembleDebug` | 30 suites / 226 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 原生 `search.php` 简易搜索与多重条件筛选抽屉 | `.\gradlew.bat testDebugUnitTest assembleDebug` | 30 suites / 224 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 原生影片想看/看过/拥有与 1–10 评分 AJAX | `.\gradlew.bat testDebugUnitTest assembleDebug` | 29 suites / 221 项单测通过，0 失败，Debug 构建成功 |
 | 2026-12-29 | 拆分 `CatalogScreen.kt` 至 `ui/screens/catalog/` + 统一 `IosColors.Indigo` | `.\gradlew.bat testDebugUnitTest assembleDebug` | 28 suites / 217 项单测通过，0 失败，Debug 构建成功 |

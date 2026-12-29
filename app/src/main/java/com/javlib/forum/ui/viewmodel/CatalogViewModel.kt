@@ -53,6 +53,13 @@ data class VideoDetailState(
     val isCloudflareError: Boolean = false,
     val activeFavoriteAction: VideoFavoriteType? = null,
     val isSubmittingRating: Boolean = false,
+    val commentsLoadedPage: Int = 0,
+    val commentsHasMore: Boolean = false,
+    val isLoadingMoreComments: Boolean = false,
+    val reviewsLoadedPage: Int = 0,
+    val reviewsHasMore: Boolean = false,
+    val isLoadingMoreReviews: Boolean = false,
+    val allLanguagesComments: Boolean = false,
     val entryId: String = UUID.randomUUID().toString()
 )
 
@@ -125,7 +132,9 @@ internal fun CatalogUiState.replaceDirectDetail(detail: VideoDetail): CatalogUiS
             detail = detail,
             isLoading = false,
             error = null,
-            isCloudflareError = false
+            isCloudflareError = false,
+            commentsHasMore = detail.hasMoreComments,
+            reviewsHasMore = detail.hasMoreReviews
         )
     )
 }
@@ -682,6 +691,165 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         loadTopVideoDetail()
     }
 
+    fun loadMoreComments() {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
+        val top = _uiState.value.activeVideoDetail ?: return
+        val detail = top.detail ?: return
+        if (top.isLoadingMoreComments || !top.commentsHasMore) return
+        val expectedDepth = _uiState.value.videoDetailStack.size
+        val nextPage = top.commentsLoadedPage + 1
+        val allLang = top.allLanguagesComments
+        updateTopVideoDetail { it.copy(isLoadingMoreComments = true) }
+        viewModelScope.launch {
+            try {
+                val res = catalogRepo.fetchVideoCommentsPage(
+                    videoId = detail.videoId,
+                    page = nextPage,
+                    allLanguages = allLang
+                )
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { state ->
+                        val cur = state.detail ?: return@updateTopVideoDetail state
+                        val merged = if (nextPage == 1) {
+                            res.items
+                        } else {
+                            (cur.comments + res.items).distinctBy { Triple(it.author, it.date, it.content) }
+                        }
+                        state.copy(
+                            detail = cur.copy(comments = merged),
+                            commentsLoadedPage = nextPage,
+                            commentsHasMore = res.hasNextPage,
+                            isLoadingMoreComments = false
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isLoadingMoreComments = false) }
+                }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isLoadingMoreComments = false) }
+                }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "加载更多评论失败")
+            }
+        }
+    }
+
+    fun loadMoreReviews() {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
+        val top = _uiState.value.activeVideoDetail ?: return
+        val detail = top.detail ?: return
+        if (top.isLoadingMoreReviews || !top.reviewsHasMore) return
+        val expectedDepth = _uiState.value.videoDetailStack.size
+        val nextPage = top.reviewsLoadedPage + 1
+        val allLang = top.allLanguagesComments
+        updateTopVideoDetail { it.copy(isLoadingMoreReviews = true) }
+        viewModelScope.launch {
+            try {
+                val res = catalogRepo.fetchVideoReviewsPage(
+                    videoId = detail.videoId,
+                    page = nextPage,
+                    allLanguages = allLang
+                )
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { state ->
+                        val cur = state.detail ?: return@updateTopVideoDetail state
+                        val merged = if (nextPage == 1) {
+                            res.items
+                        } else {
+                            (cur.reviews + res.items).distinctBy { Triple(it.author, it.date, it.content) }
+                        }
+                        state.copy(
+                            detail = cur.copy(reviews = merged),
+                            reviewsLoadedPage = nextPage,
+                            reviewsHasMore = res.hasNextPage,
+                            isLoadingMoreReviews = false
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isLoadingMoreReviews = false) }
+                }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { it.copy(isLoadingMoreReviews = false) }
+                }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "加载更多影评失败")
+            }
+        }
+    }
+
+    fun toggleAllLanguagesComments() {
+        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
+        val top = _uiState.value.activeVideoDetail ?: return
+        val detail = top.detail ?: return
+        if (top.isLoadingMoreComments || top.isLoadingMoreReviews) return
+        val expectedDepth = _uiState.value.videoDetailStack.size
+        val nextAllLang = !top.allLanguagesComments
+        updateTopVideoDetail {
+            it.copy(
+                allLanguagesComments = nextAllLang,
+                isLoadingMoreComments = true,
+                isLoadingMoreReviews = true
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val reviewsRes = catalogRepo.fetchVideoReviewsPage(
+                    videoId = detail.videoId,
+                    page = 1,
+                    allLanguages = nextAllLang
+                )
+                val commentsRes = catalogRepo.fetchVideoCommentsPage(
+                    videoId = detail.videoId,
+                    page = 1,
+                    allLanguages = nextAllLang
+                )
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail { state ->
+                        val cur = state.detail ?: return@updateTopVideoDetail state
+                        state.copy(
+                            detail = cur.copy(
+                                reviews = reviewsRes.items,
+                                comments = commentsRes.items
+                            ),
+                            reviewsLoadedPage = 1,
+                            reviewsHasMore = reviewsRes.hasNextPage,
+                            commentsLoadedPage = 1,
+                            commentsHasMore = commentsRes.hasNextPage,
+                            isLoadingMoreReviews = false,
+                            isLoadingMoreComments = false
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail {
+                        it.copy(isLoadingMoreReviews = false, isLoadingMoreComments = false)
+                    }
+                }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                if (isExpectedVideoOnTop(expectedDepth)) {
+                    updateTopVideoDetail {
+                        it.copy(isLoadingMoreReviews = false, isLoadingMoreComments = false)
+                    }
+                }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "切换语言失败")
+            }
+        }
+    }
+
     fun toggleVideoFavorite(type: VideoFavoriteType) {
         if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
         val top = _uiState.value.activeVideoDetail ?: return
@@ -819,7 +987,12 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                             initialTitle = detail.title.ifBlank { it.initialTitle },
                             isLoading = false,
                             error = null,
-                            isCloudflareError = false
+                            isCloudflareError = false,
+                            commentsLoadedPage = 0,
+                            commentsHasMore = detail.hasMoreComments,
+                            reviewsLoadedPage = 0,
+                            reviewsHasMore = detail.hasMoreReviews,
+                            allLanguagesComments = false
                         )
                     }
                 }
