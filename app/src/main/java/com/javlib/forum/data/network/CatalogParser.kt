@@ -276,6 +276,7 @@ object CatalogParser {
     private fun isFavoriteSpanMarked(span: Element?): Boolean {
         span ?: return false
         val darkBtn = span.selectFirst(".smalldarkbutton") ?: return false
+        if (darkBtn.hasClass("hidden")) return false
         val style = darkBtn.attr("style").replace(" ", "").lowercase()
         return !style.contains("display:none")
     }
