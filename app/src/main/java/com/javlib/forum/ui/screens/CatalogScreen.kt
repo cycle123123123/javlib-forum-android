@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.CatalogSearchType
 import com.javlib.forum.data.model.CatalogSection
+import com.javlib.forum.data.model.ComboLookupKind
+import com.javlib.forum.data.model.ComboSearchDraft
 import com.javlib.forum.data.model.VideoItem
 import com.javlib.forum.ui.theme.IosColors
 import com.javlib.forum.ui.theme.IosHairline
@@ -59,6 +61,11 @@ fun CatalogScreen(
     onSearchSubmit: () -> Unit,
     onSelectSearchHistory: (String) -> Unit,
     onClearSearchHistory: () -> Unit,
+    onUpdateComboDraft: ((ComboSearchDraft) -> ComboSearchDraft) -> Unit = {},
+    onResetComboDraft: () -> Unit = {},
+    onLookupComboOptions: (ComboLookupKind, String) -> Unit = { _, _ -> },
+    onClearComboLookup: () -> Unit = {},
+    onSubmitComboSearch: (onStarted: () -> Unit) -> Unit = {},
     onOpenSubList: (CatalogListTarget) -> Unit,
     onOpenVideo: (VideoItem) -> Unit,
     onOpenVerify: () -> Unit
@@ -165,11 +172,21 @@ fun CatalogScreen(
                     keyword = state.searchKeyword,
                     searchHistory = state.searchHistory,
                     genreGroups = state.genreGroups,
+                    isSubmittingSearch = state.isSubmittingSearch,
+                    comboDraft = state.comboDraft,
+                    comboLookupKind = state.comboLookupKind,
+                    comboLookupResults = state.comboLookupResults,
+                    isLookingUpCombo = state.isLookingUpCombo,
                     onSearchTypeChange = onSearchTypeChange,
                     onKeywordChange = onSearchKeywordChange,
                     onSubmit = onSearchSubmit,
                     onSelectHistory = onSelectSearchHistory,
                     onClearHistory = onClearSearchHistory,
+                    onUpdateComboDraft = onUpdateComboDraft,
+                    onResetComboDraft = onResetComboDraft,
+                    onLookupComboOptions = onLookupComboOptions,
+                    onClearComboLookup = onClearComboLookup,
+                    onSubmitComboSearch = onSubmitComboSearch,
                     onOpenGenres = { onSelectSection(CatalogSection.GENRES) },
                     onOpenStarDirectory = { onSelectSection(CatalogSection.STAR_DIRECTORY) },
                     onOpenGenre = { id, name -> onOpenSubList(CatalogListTarget.Genre(id, name)) }

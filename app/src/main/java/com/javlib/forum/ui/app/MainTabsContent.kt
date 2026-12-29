@@ -98,6 +98,11 @@ fun MainTabContent(
             onSearchSubmit = { catalogViewModel.submitSearch() },
             onSelectSearchHistory = { kw -> catalogViewModel.searchFromHistory(kw) },
             onClearSearchHistory = { catalogViewModel.clearSearchHistory() },
+            onUpdateComboDraft = { transform -> catalogViewModel.updateComboDraft(transform) },
+            onResetComboDraft = { catalogViewModel.resetComboDraft() },
+            onLookupComboOptions = { kind, q -> catalogViewModel.lookupComboOptions(kind, q) },
+            onClearComboLookup = { catalogViewModel.clearComboLookup() },
+            onSubmitComboSearch = { onStarted -> catalogViewModel.submitComboSearch(onStarted) },
             onOpenSubList = { target -> catalogViewModel.openSubList(target) },
             onOpenVideo = { video ->
                 catalogViewModel.openVideo(

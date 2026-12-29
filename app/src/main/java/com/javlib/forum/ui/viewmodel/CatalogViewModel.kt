@@ -7,6 +7,9 @@ import com.javlib.forum.JavLibApplication
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.CatalogSearchType
 import com.javlib.forum.data.model.CatalogSection
+import com.javlib.forum.data.model.ComboLookupKind
+import com.javlib.forum.data.model.ComboLookupOption
+import com.javlib.forum.data.model.ComboSearchDraft
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoDetail
@@ -64,6 +67,11 @@ data class CatalogUiState(
     val searchType: CatalogSearchType = CatalogSearchType.BY_ID,
     val searchKeyword: String = "",
     val searchHistory: List<String> = emptyList(),
+    val isSubmittingSearch: Boolean = false,
+    val comboDraft: ComboSearchDraft = ComboSearchDraft(),
+    val comboLookupKind: ComboLookupKind? = null,
+    val comboLookupResults: List<ComboLookupOption> = emptyList(),
+    val isLookingUpCombo: Boolean = false,
     val isLoadingMain: Boolean = false,
     val mainError: String? = null,
     val mainIsCloudflareError: Boolean = false,
@@ -183,6 +191,16 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             mainJob?.cancel()
             mainGen.incrementAndGet()
             _uiState.update { it.copy(isLoadingMain = false, hasLoadedInitial = true) }
+            if (_uiState.value.genreGroups.isEmpty()) {
+                viewModelScope.launch {
+                    runCatching { catalogRepo.fetchGenres(forceRefresh = false) }
+                        .onSuccess { groups ->
+                            _uiState.update {
+                                if (it.genreGroups.isEmpty()) it.copy(genreGroups = groups) else it
+                            }
+                        }
+                }
+            }
             return
         }
         loadActiveSection(page = 1, forceRefresh = false)
@@ -245,25 +263,148 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             appStateStore.showSnack("请输入识别码或关键词")
             return
         }
-        var updatedHistory: List<String>? = null
-        _uiState.update { state ->
-            state.withSearchHistoryAdded(kw).also { updatedHistory = it.searchHistory }
+        val searchType = current.searchType
+        if (searchType.simpleAjaxType == null) {
+            var updatedHistory: List<String>? = null
+            _uiState.update { state ->
+                state.withSearchHistoryAdded(kw).also { updatedHistory = it.searchHistory }
+            }
+            updatedHistory?.let(app.sessionStore::saveCatalogSearchHistory)
+            openSubList(CatalogListTarget.Search(searchType, kw))
+            return
         }
-        updatedHistory?.let(app.sessionStore::saveCatalogSearchHistory)
-        openSubList(CatalogListTarget.Search(current.searchType, kw))
+        if (kw.length < 2) {
+            appStateStore.showSnack("请至少输入 2 个字符")
+            return
+        }
+        if (current.isSubmittingSearch) return
+        _uiState.update { it.copy(isSubmittingSearch = true) }
+        viewModelScope.launch {
+            try {
+                val resolved = catalogRepo.submitSimpleSearch(searchType, kw)
+                var updatedHistory: List<String>? = null
+                _uiState.update { state ->
+                    state.copy(isSubmittingSearch = false).withSearchHistoryAdded(kw).also {
+                        updatedHistory = it.searchHistory
+                    }
+                }
+                updatedHistory?.let(app.sessionStore::saveCatalogSearchHistory)
+                openSubList(resolved)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                appStateStore.showSnack(e.message ?: "请先登录")
+                appStateStore.openLoginWebView()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "搜索失败，请稍后重试")
+            }
+        }
     }
 
     fun searchFromHistory(keyword: String) {
         val kw = keyword.trim()
         if (kw.isEmpty()) return
-        var updatedHistory: List<String>? = null
-        _uiState.update { state ->
-            state.copy(searchKeyword = kw).withSearchHistoryAdded(kw).also {
-                updatedHistory = it.searchHistory
+        _uiState.update { it.copy(searchKeyword = kw) }
+        submitSearch()
+    }
+
+    fun updateComboDraft(transform: (ComboSearchDraft) -> ComboSearchDraft) {
+        _uiState.update { it.copy(comboDraft = transform(it.comboDraft)) }
+    }
+
+    fun resetComboDraft() {
+        _uiState.update {
+            it.copy(
+                comboDraft = ComboSearchDraft(),
+                comboLookupKind = null,
+                comboLookupResults = emptyList(),
+                isLookingUpCombo = false
+            )
+        }
+    }
+
+    fun clearComboLookup() {
+        _uiState.update {
+            it.copy(
+                comboLookupKind = null,
+                comboLookupResults = emptyList(),
+                isLookingUpCombo = false
+            )
+        }
+    }
+
+    fun lookupComboOptions(kind: ComboLookupKind, query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) {
+            appStateStore.showSnack("请至少输入 2 个字符后再查找")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                comboLookupKind = kind,
+                comboLookupResults = emptyList(),
+                isLookingUpCombo = true
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val results = catalogRepo.lookupComboOptions(kind, clean)
+                _uiState.update {
+                    if (it.comboLookupKind == kind) {
+                        it.copy(comboLookupResults = results, isLookingUpCombo = false)
+                    } else {
+                        it
+                    }
+                }
+                if (results.isEmpty()) {
+                    appStateStore.showSnack("未找到匹配的${kind.label}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                _uiState.update { it.copy(isLookingUpCombo = false) }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLookingUpCombo = false) }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "查找失败，请重试")
             }
         }
-        updatedHistory?.let(app.sessionStore::saveCatalogSearchHistory)
-        openSubList(CatalogListTarget.Search(_uiState.value.searchType, kw))
+    }
+
+    fun submitComboSearch(onStarted: () -> Unit = {}) {
+        val current = _uiState.value
+        val draft = current.comboDraft
+        if (!draft.hasAnyCriteria()) {
+            appStateStore.showSnack("请至少设置一项筛选条件")
+            return
+        }
+        if (current.isSubmittingSearch) return
+        _uiState.update { it.copy(isSubmittingSearch = true) }
+        viewModelScope.launch {
+            try {
+                val resolved = catalogRepo.submitComboSearch(draft)
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                onStarted()
+                openSubList(resolved)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudflareChallengeException) {
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                appStateStore.openCloudflareWebView(e.targetUrl)
+            } catch (e: LoginRequiredException) {
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                appStateStore.showSnack(e.message ?: "请先登录")
+                appStateStore.openLoginWebView()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSubmittingSearch = false) }
+                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "多重筛选失败，请稍后重试")
+            }
+        }
     }
 
     fun clearSearchHistory() {

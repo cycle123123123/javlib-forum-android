@@ -17,7 +17,7 @@ app/src/main/java/com/javlib/forum/
 │   │   ├── ForumParser.kt        # 论坛版块/帖子/评论/账号/社交解析与 BBCode 清理
 │   │   ├── ForumRepository.kt    # 论坛读写、AJAX 搜索/发帖/删帖/关注/拉黑、账号资料与登出
 │   │   ├── PmParser.kt / PmRepository.kt
-│   │   └── CatalogParser.kt / CatalogRepository.kt  # 影片目录解析与读取、想看/看过/拥有与 1–10 评分 AJAX
+│   │   └── CatalogParser.kt / CatalogRepository.kt  # 影片目录解析、想看/看过/拥有与评分 AJAX、search.php 多重筛选 AJAX
 │   ├── session/
 │   │   ├── AppStateStore.kt      # 全局会话状态、AccountSessionCoordinator、WebView 任务、书签更新检测
 │   │   ├── BookmarkUpdateCheck.kt

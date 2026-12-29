@@ -20,9 +20,90 @@ enum class CatalogSection(
 
 enum class CatalogSearchType(
     val label: String,
-    val path: String
+    val path: String,
+    val simpleAjaxType: Int? = null
 ) {
-    BY_ID("识别码 / 番号", "vl_searchbyid.php")
+    BY_ID("识别码", "vl_searchbyid.php", null),
+    BY_TITLE("标题", "vl_searchbytitle.php", 1),
+    BY_STAR("演员", "vl_searchbystar.php", 2),
+    BY_DIRECTOR("导演", "vl_searchbydirector.php", 3),
+    BY_MAKER("制作商", "vl_searchbymaker.php", 4),
+    BY_LABEL("发行商", "vl_searchbylabel.php", 5)
+}
+
+enum class ComboLookupKind(val endpoint: String, val label: String) {
+    CAST("../ajax/ajax_combosearch_cast.php", "演员"),
+    DIRECTOR("../ajax/ajax_combosearch_director.php", "导演"),
+    MAKER("../ajax/ajax_combosearch_maker.php", "制作商"),
+    LABEL("../ajax/ajax_combosearch_label.php", "发行商")
+}
+
+data class ComboLookupOption(
+    val key: String,
+    val label: String
+)
+
+data class ComboSearchDraft(
+    val title: String = "",
+    val startYear: String = "",
+    val startMonth: String = "",
+    val endYear: String = "",
+    val endMonth: String = "",
+    val minRating: Int = 0,
+    val maxRating: Int = 10,
+    val director: ComboLookupOption? = null,
+    val maker: ComboLookupOption? = null,
+    val label: ComboLookupOption? = null,
+    val genres: List<NamedRef> = emptyList(),
+    val casts: List<ComboLookupOption> = emptyList()
+) {
+    fun hasAnyCriteria(): Boolean =
+        title.isNotBlank() ||
+            startYear.isNotBlank() ||
+            startMonth.isNotBlank() ||
+            endYear.isNotBlank() ||
+            endMonth.isNotBlank() ||
+            minRating > 0 ||
+            maxRating < 10 ||
+            director != null ||
+            maker != null ||
+            label != null ||
+            genres.isNotEmpty() ||
+            casts.isNotEmpty()
+
+    fun buildSummaryKeyword(): String = buildString {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isNotEmpty()) append("|影片名称=$cleanTitle|")
+        if (startYear.isNotBlank() || startMonth.isNotBlank() || endYear.isNotBlank() || endMonth.isNotBlank()) {
+            append("|发行日期=$startYear-$startMonth~$endYear-$endMonth|")
+        }
+        if (minRating > 0 || maxRating < 10) {
+            append("|使用者评价=$minRating~$maxRating|")
+        }
+        director?.let { append("|导演=${it.label}|") }
+        maker?.let { append("|制作商=${it.label}|") }
+        label?.let { append("|发行商=${it.label}|") }
+        genres.take(2).forEach { append("|类别=${it.name}|") }
+        casts.take(2).forEach { append("|演员=${it.label}|") }
+    }
+
+    fun toPostForm(): Map<String, String> = mapOf(
+        "title" to title.trim(),
+        "start_year" to startYear.trim(),
+        "start_month" to startMonth.trim(),
+        "end_year" to endYear.trim(),
+        "end_month" to endMonth.trim(),
+        "min_rating" to minRating.coerceIn(0, 10).toString(),
+        "max_rating" to maxRating.coerceIn(0, 10).toString(),
+        "director" to director?.key.orEmpty(),
+        "maker" to maker?.key.orEmpty(),
+        "label" to label?.key.orEmpty(),
+        "genre1" to genres.getOrNull(0)?.id.orEmpty(),
+        "genre2" to genres.getOrNull(1)?.id.orEmpty(),
+        "cast1" to casts.getOrNull(0)?.key.orEmpty(),
+        "cast2" to casts.getOrNull(1)?.key.orEmpty(),
+        "data" to buildSummaryKeyword()
+    )
 }
 
 data class VideoItem(
@@ -184,6 +265,16 @@ sealed interface CatalogListTarget {
 
     data class Search(val searchType: CatalogSearchType, val keyword: String) : CatalogListTarget {
         override val title: String get() = "${searchType.label}: $keyword"
+        override val supportsMode: Boolean get() = false
+    }
+
+    data class ResolvedSearch(
+        val resultPath: String,
+        val searchId: String,
+        val keywordParam: String,
+        val displayTitle: String
+    ) : CatalogListTarget {
+        override val title: String get() = displayTitle
         override val supportsMode: Boolean get() = false
     }
 }

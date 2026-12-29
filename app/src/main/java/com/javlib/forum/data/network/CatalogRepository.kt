@@ -1,7 +1,11 @@
 package com.javlib.forum.data.network
 
 import com.javlib.forum.data.model.CatalogListTarget
+import com.javlib.forum.data.model.CatalogSearchType
 import com.javlib.forum.data.model.CatalogSection
+import com.javlib.forum.data.model.ComboLookupKind
+import com.javlib.forum.data.model.ComboLookupOption
+import com.javlib.forum.data.model.ComboSearchDraft
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoDetail
@@ -74,6 +78,8 @@ class CatalogRepository(
             is CatalogListTarget.Maker -> "vl_maker.php?m=${enc(target.makerId)}&mode=$mode&page=$safePage"
             is CatalogListTarget.Label -> "vl_label.php?l=${enc(target.labelId)}&mode=$mode&page=$safePage"
             is CatalogListTarget.Search -> "${target.searchType.path}?keyword=${enc(target.keyword)}&page=$safePage"
+            is CatalogListTarget.ResolvedSearch ->
+                "${target.resultPath}?searchid=${enc(target.searchId)}&keyword=${enc(target.keywordParam)}&page=$safePage"
         }
         return readCatalogPage(path) { doc, resp ->
             if (target is CatalogListTarget.Search && CatalogParser.isVideoDetailPage(doc)) {
@@ -196,6 +202,125 @@ class CatalogRepository(
         if (!parsed.ok) throw IOException(parsed.message)
         return parsed.updatedScore
     }
+
+    suspend fun submitSimpleSearch(
+        type: CatalogSearchType,
+        keyword: String
+    ): CatalogListTarget.ResolvedSearch {
+        val ajaxType = type.simpleAjaxType ?: throw IOException("不支持的搜索类型")
+        val cleanKeyword = keyword.trim()
+        val url = sessionStore.buildUrl("../ajax/ajax_simplesearch.php")
+        val resp = webEngine.fetch(
+            url = url,
+            postForm = mapOf(
+                "type" to ajaxType.toString(),
+                "data" to cleanKeyword
+            )
+        )
+        if (ForumParser.isCloudflareChallenge(resp.body)) {
+            throw CloudflareChallengeException(url)
+        }
+        val parsed = parseSearchAjaxResponse(resp.body)
+        if (parsed.needsLogin) throw LoginRequiredException(parsed.message)
+        if (!parsed.ok) throw IOException(parsed.message)
+        return CatalogListTarget.ResolvedSearch(
+            resultPath = parsed.url.ifBlank { type.path },
+            searchId = parsed.searchId,
+            keywordParam = cleanKeyword,
+            displayTitle = "${type.label}: $cleanKeyword"
+        )
+    }
+
+    suspend fun lookupComboOptions(
+        kind: ComboLookupKind,
+        query: String
+    ): List<ComboLookupOption> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return emptyList()
+        val url = sessionStore.buildUrl(
+            "${kind.endpoint}?lang=${enc(sessionStore.languagePath)}&data=${enc(cleanQuery)}"
+        )
+        val resp = webEngine.fetch(url)
+        if (ForumParser.isCloudflareChallenge(resp.body)) {
+            throw CloudflareChallengeException(url)
+        }
+        return parseComboLookupResponse(resp.body)
+    }
+
+    suspend fun submitComboSearch(draft: ComboSearchDraft): CatalogListTarget.ResolvedSearch {
+        val url = sessionStore.buildUrl("../ajax/ajax_combosearch.php")
+        val resp = webEngine.fetch(url = url, postForm = draft.toPostForm())
+        if (ForumParser.isCloudflareChallenge(resp.body)) {
+            throw CloudflareChallengeException(url)
+        }
+        val parsed = parseSearchAjaxResponse(resp.body)
+        if (parsed.needsLogin) throw LoginRequiredException(parsed.message)
+        if (!parsed.ok) throw IOException(parsed.message)
+        return CatalogListTarget.ResolvedSearch(
+            resultPath = parsed.url.ifBlank { "vl_searchbycombo.php" },
+            searchId = parsed.searchId,
+            keywordParam = draft.buildSummaryKeyword(),
+            displayTitle = "多重筛选"
+        )
+    }
+}
+
+internal data class SearchAjaxResult(
+    val ok: Boolean,
+    val url: String = "",
+    val searchId: String = "",
+    val needsLogin: Boolean = false,
+    val cooldownSeconds: Int = 0,
+    val message: String = ""
+)
+
+internal fun parseSearchAjaxResponse(body: String): SearchAjaxResult {
+    return runCatching {
+        val obj = JSONObject(body)
+        val error = obj.optInt("ERROR", 0)
+        when {
+            error > 0 -> {
+                val resultUrl = obj.optString("URL", "").trim()
+                val searchId = obj.optString("ID", "").trim()
+                if (searchId.isEmpty() || searchId == "0") {
+                    SearchAjaxResult(ok = false, message = "未获取到搜索结果编号，请重试")
+                } else {
+                    SearchAjaxResult(ok = true, url = resultUrl, searchId = searchId)
+                }
+            }
+            error == -3 -> {
+                val delay = obj.optInt("DELAY", 0).coerceAtLeast(0)
+                val msg = if (delay > 0) "搜索过于频繁，请 ${delay} 秒后再试" else "搜索过于频繁，请稍后再试"
+                SearchAjaxResult(ok = false, cooldownSeconds = delay, message = msg)
+            }
+            error == -2 || error == -99 -> SearchAjaxResult(
+                ok = false,
+                needsLogin = true,
+                message = "请先登录后再使用进阶搜索"
+            )
+            else -> SearchAjaxResult(ok = false, message = "搜索请求失败，请稍后重试")
+        }
+    }.getOrElse {
+        SearchAjaxResult(ok = false, message = "搜索响应解析失败，请稍后重试")
+    }
+}
+
+internal fun parseComboLookupResponse(body: String): List<ComboLookupOption> {
+    return runCatching {
+        val obj = JSONObject(body)
+        if (obj.optInt("ERROR", 0) <= 0) return@runCatching emptyList()
+        val arr = obj.optJSONArray("Queue") ?: return@runCatching emptyList()
+        buildList<ComboLookupOption> {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val key = item.optString("key", "").trim()
+                val value = item.optString("value", "").trim()
+                if (key.isNotEmpty() && value.isNotEmpty()) {
+                    add(ComboLookupOption(key = key, label = value))
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
 }
 
 internal data class VideoFavoriteAjaxResult(
