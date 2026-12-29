@@ -2,6 +2,10 @@
 
 所有重要版本变更记录均按时间倒序整理自 Git 历史与发布记录。
 
+## [v1.3.3] - 2026-12-29
+- **修复**：`CatalogParser.parseVideoUserStatus` 排除带 `style="display: none;"` 的隐藏 `.smalldarkbutton`，解决打开任意影片详情页时「想看 / 看过 / 拥有」按钮默认全亮的问题（`2987b58`）。
+- **版本**：`APP_VERSION_NAME=1.3.3`、`APP_VERSION_CODE=19`。
+
 ## [v1.3.2] - 2026-12-29
 - **修复**：影评解析兼容性修复，同时匹配 `table.comment` 与 `table.review` 并提取 `div.ratingN` 评分，解决影片影评一直显示为 0 的问题（`fbe4078`）。
 - **新增**：影片评论抽屉接入 `videocomments.php` 与 `videoreviews.php` 分页加载（「加载更多影评 / 加载更多评论」）以及「当前语言 / 全部语言」切换（`mode=1|2`），突破详情页默认仅显示 10 条评论 / 3 条影评的限制。
