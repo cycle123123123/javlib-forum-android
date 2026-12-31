@@ -73,10 +73,7 @@ fun SocialSubPageLayer(
                             accountViewModel.closeSocialPage()
                             onOpenTopic(target.topicId, target.page)
                         }
-                        is ForumLinkTarget.Board -> {
-                            accountViewModel.closeSocialPage()
-                            onOpenBoard(target.boardId, target.page)
-                        }
+                        is ForumLinkTarget.Board -> onOpenBoard(target.boardId, target.page)
                         null -> if (item.url.isNotBlank()) {
                             val videoId = CatalogParser.parseVideoLink(item.url, mirrorHost)
                             if (videoId != null) {

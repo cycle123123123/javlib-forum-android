@@ -88,9 +88,24 @@ AppStateStore (WebView 验证弹窗 / 登录同步 / SessionRefreshEvent 广播)
 | 滚动状态保留 | `CatalogScreen` / `CatalogSubListScreen` | `rememberSaveable` 记录 `previousScrollKey`，仅在查询键变化时重置到顶部，避免返回详情时丢滚动位置 |
 | 全局状态刷新广播 | `AppStateStore.refreshEvents` | `SessionRefreshEvent` 协调论坛、影片、私信、帐号在登录/切镜/过 CF 后的局部或全量刷新 |
 
+### 4.1 页面请求和本地数据归属（2026-12-31）
+
+- 影片标记、评分、续页和语言切换由 `CatalogViewModel.runVideoAction` 统一处理。以 `entryId` 和刷新代次定位原条目，回包时核对会话。隐藏层允许收尾，只有当前页触发弹窗和提示。两类评论首屏均成功后再提交语言与页码。
+- 搜索和候选查询使用独立 Job，离开栏目、切站或会话变化时取消。回复提交按实例收尾，资料页在会话变化时重新加载。匿名写私信先引导登录。
+- 帖子追更区分最近已读末页和最近观测页。足迹按上次阅读页打开，收藏可跳到有更新的末页。检查间隔覆盖普通失败。
+- 导入从文件流最多读取 16 MiB。校验 JSON 后，`LocalForumRecords` 在后台串行合并，`SessionStore` 以一次偏好提交写入收藏、足迹、搜索历史和本地屏蔽。提交成功后才更新界面，期间的记录变化另行合并。
+- 屏蔽按镜像和帐号区分，匿名使用独立空间。站点快照和本机导入项分开保存，读取时合并。仅本机存在的条目不向站点提交。旧版无归属的偏好键保留，不直接分配给新帐号。网页同步无法确认时，优先保留已确认的站点操作结果。
+
+### 4.2 导航、分类与缓存隔离（2026-12-31）
+
+- 资料、主题和社交页的版块链接统一调用根组件的 `openBoard`，关闭覆盖层后按目标页码选版块。普通返回仍按层恢复。可见网页自行处理全屏、网页历史和关闭，避免下层评论面板抢先响应。
+- 新主题和弹窗私信的顶部退出、系统返回共享放弃确认。私信仅预填收件人或标题不算编辑，发送中沿用原退出行为。
+- 高级搜索与分类栏目共用 `loadActiveSection` 的分类加载和代次保护，快捷分类和筛选抽屉复用同一状态与重试入口。影评和评论共享请求及合并逻辑，分别维护页码、在途状态和下一页标记。
+- `ForumRepository` 重置时替换整组 LRU，`CatalogRepository` 重置时替换分类缓存对象。请求只回写启动时持有的对象，分类键和值一次发布。图片清理通过 Coil 的内存及磁盘 API 执行，界面根据磁盘缓存实际大小反馈。
+
 ## 5. CI 与发布校验流水线
 
-- **持续集成**：[.github/workflows/android-ci.yml](../.github/workflows/android-ci.yml) 在 `push`/`pull_request` 到 `main` 时自动执行 `./gradlew testDebugUnitTest assembleDebug`。
+- **持续集成**：[.github/workflows/android-ci.yml](../.github/workflows/android-ci.yml) 在 `push`/`pull_request` 到 `main` 时自动执行 `bash ./gradlew testDebugUnitTest assembleDebug`。
 - **正式发布**：[scripts/publish_release.ps1](../scripts/publish_release.ps1) 确保发布包可复现：
 1. 校验目标 commit 已推送到 GitHub `main` 分支，校验版本号单调递增且无 tag 冲突。
 2. 在临时目录创建干净 detached worktree 执行 `testDebugUnitTest assembleRelease`。

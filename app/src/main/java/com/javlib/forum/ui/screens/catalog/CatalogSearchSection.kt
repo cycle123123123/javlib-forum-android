@@ -67,6 +67,9 @@ internal fun AdvancedSearchContent(
     keyword: String,
     searchHistory: List<String>,
     genreGroups: List<GenreGroup>,
+    genresLoading: Boolean,
+    genresError: String?,
+    onRetryGenres: () -> Unit,
     isSubmittingSearch: Boolean = false,
     comboDraft: ComboSearchDraft = ComboSearchDraft(),
     comboLookupKind: ComboLookupKind? = null,
@@ -296,11 +299,7 @@ internal fun AdvancedSearchContent(
                             }
                         }
                     } else {
-                        Text(
-                            text = "点击右上角「查看全部分类」加载完整分类标签。",
-                            color = IosColors.Muted,
-                            fontSize = 12.sp
-                        )
+                        GenreStatus(genresLoading, genresError, onRetryGenres)
                     }
                 }
             }
@@ -311,6 +310,9 @@ internal fun AdvancedSearchContent(
         ComboSearchFilterSheet(
             draft = comboDraft,
             genreGroups = genreGroups,
+            genresLoading = genresLoading,
+            genresError = genresError,
+            onRetryGenres = onRetryGenres,
             lookupKind = comboLookupKind,
             lookupResults = comboLookupResults,
             isLookingUp = isLookingUpCombo,
@@ -338,6 +340,9 @@ internal fun AdvancedSearchContent(
 private fun ComboSearchFilterSheet(
     draft: ComboSearchDraft,
     genreGroups: List<GenreGroup>,
+    genresLoading: Boolean,
+    genresError: String?,
+    onRetryGenres: () -> Unit,
     lookupKind: ComboLookupKind?,
     lookupResults: List<ComboLookupOption>,
     isLookingUp: Boolean,
@@ -589,7 +594,7 @@ private fun ComboSearchFilterSheet(
                     }
                 }
             } else {
-                Text("分类标签加载中，可先使用其他条件。", fontSize = 12.sp, color = IosColors.Muted)
+                GenreStatus(genresLoading, genresError, onRetryGenres)
             }
 
             Button(
@@ -646,5 +651,17 @@ private fun RemovableChip(label: String, onRemove: () -> Unit) {
             tint = IosColors.Orange,
             modifier = Modifier.size(13.dp)
         )
+    }
+}
+
+@Composable
+private fun GenreStatus(loading: Boolean, error: String?, retry: () -> Unit) {
+    Text(
+        text = if (loading) "分类标签加载中，可先使用其他条件。" else error ?: "暂无分类标签",
+        fontSize = 12.sp,
+        color = IosColors.Muted
+    )
+    if (!loading) {
+        TextButton(onClick = retry) { Text("重新加载分类", color = IosColors.Blue) }
     }
 }

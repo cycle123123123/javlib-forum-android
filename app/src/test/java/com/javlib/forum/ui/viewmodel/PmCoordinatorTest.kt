@@ -1176,4 +1176,17 @@ class PmCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun prefilledModalOnlyPromptsAfterEditing() {
+        val state = PmUiState(
+            pmModalRecipient = "fixture", pmModalRecipientDraft = "fixture",
+            pmModalInitialSubject = "Re: test", pmModalSubjectDraft = "Re: test"
+        )
+        assertEquals(false, state.hasEditedModal())
+        assertEquals(true, state.copy(pmModalBodyDraft = "draft").hasEditedModal())
+        assertEquals(true, state.copy(pmModalSubjectDraft = "").hasEditedModal())
+        assertEquals(true, state.copy(pmModalRecipientDraft = "other").hasEditedModal())
+    }
+
 }

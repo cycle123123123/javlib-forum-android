@@ -876,4 +876,12 @@ class ForumParserTest {
         assertEquals("发件主题", detailFromTable.subject)
         assertEquals("表格正文内容", detailFromTable.body)
     }
+
+    @Test
+    fun missingSignatureFormIsNotAnEmptySignature() {
+        assertTrue(runCatching { ForumParser.parseSignaturePage("<body>fixture</body>") }.isFailure)
+        val page = ForumParser.parseSignaturePage("""<form name="sig"><input name="signature" value=""></form>""")
+        assertEquals("", page.currentSignature)
+    }
+
 }

@@ -44,7 +44,7 @@ import coil.annotation.ExperimentalCoilApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.CancellationException
 import java.util.Locale
 import com.javlib.forum.BuildConfig
 import com.javlib.forum.data.model.DefaultMirrors
@@ -140,7 +140,7 @@ fun AccountScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleTextOnly: (Boolean) -> Unit,
     onExportBackupJson: () -> String = { "" },
-    onImportBackupJson: (String) -> Result<String> = { Result.failure(IllegalStateException("未配置导入功能")) },
+    onImportBackupJson: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("未配置导入功能")) },
     onShowMessage: (String) -> Unit = {},
     onLogout: () -> Unit,
     updateCoordinator: AppUpdateCoordinator
@@ -184,8 +184,8 @@ fun AccountScreen(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                        it.readText()
+                    context.contentResolver.openInputStream(uri)?.use {
+                        com.javlib.forum.data.session.readBackupText(it)
                     } ?: error("无法读取所选备份文件")
                 }.fold(
                     onSuccess = { raw -> onImportBackupJson(raw) },
@@ -199,11 +199,20 @@ fun AccountScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        val bytes = withContext(Dispatchers.IO) {
-            computeDirectorySize(File(context.cacheDir, "image_cache"))
+    LaunchedEffect(isClearingImageCache) {
+        val clearing = isClearingImageCache
+        try {
+            val bytes = withContext(Dispatchers.IO) { imageCacheBytes(context, clearing) }
+            imageCacheSizeText = formatByteSize(bytes)
+            if (clearing) onShowMessage("已执行清理，当前占用 $imageCacheSizeText")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            imageCacheSizeText = "无法统计"
+            if (clearing) onShowMessage("未能确认清理结果，请稍后重试")
+        } finally {
+            if (clearing) isClearingImageCache = false
         }
-        imageCacheSizeText = formatByteSize(bytes)
     }
     val cardDisplay = remember(
         state.accountAuthState,
@@ -445,17 +454,7 @@ fun AccountScreen(
                             trailing = if (isClearingImageCache) "清理中…" else imageCacheSizeText,
                             trailingColor = IosColors.Muted
                         ) {
-                            if (!isClearingImageCache) {
-                                isClearingImageCache = true
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        clearCoilImageCache(context)
-                                    }
-                                    imageCacheSizeText = "0 B"
-                                    isClearingImageCache = false
-                                    onShowMessage("已清理图片缓存")
-                                }
-                            }
+                            isClearingImageCache = true
                         }
                         IosHairline(modifier = Modifier.padding(start = 16.dp))
                         AccountRow(
@@ -769,20 +768,13 @@ private fun AccountRow(
 }
 
 @OptIn(ExperimentalCoilApi::class)
-private fun clearCoilImageCache(context: android.content.Context) {
+private fun imageCacheBytes(context: android.content.Context, clear: Boolean): Long {
     val loader = Coil.imageLoader(context)
-    loader.memoryCache?.clear()
-    loader.diskCache?.clear()
-    val dir = File(context.cacheDir, "image_cache")
-    if (dir.exists()) {
-        dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+    if (clear) {
+        loader.memoryCache?.clear()
+        loader.diskCache?.clear()
     }
-}
-
-private fun computeDirectorySize(dir: File): Long {
-    if (!dir.exists()) return 0L
-    if (dir.isFile) return dir.length()
-    return dir.listFiles()?.sumOf { computeDirectorySize(it) } ?: 0L
+    return loader.diskCache?.size ?: 0L
 }
 
 private fun formatByteSize(bytes: Long): String {

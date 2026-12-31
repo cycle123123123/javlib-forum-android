@@ -24,15 +24,14 @@ class CatalogRepository(
     val sessionStore: SessionStore,
     private val webEngine: WebViewHttpEngine
 ) {
-    @Volatile
-    private var cachedGenresKey: String? = null
+    @Volatile private var genres = GenreCache()
 
-    @Volatile
-    private var cachedGenres: List<GenreGroup>? = null
+    private class GenreCache {
+        @Volatile var entry: Pair<String, List<GenreGroup>>? = null
+    }
 
     fun onMirrorOrSessionChanged() {
-        cachedGenresKey = null
-        cachedGenres = null
+        genres = GenreCache()
     }
 
     private suspend fun <T> readCatalogPage(
@@ -102,9 +101,8 @@ class CatalogRepository(
 
     suspend fun fetchGenres(forceRefresh: Boolean = false): List<GenreGroup> {
         val cacheKey = "${sessionStore.mirrorHost}/${sessionStore.languagePath}"
-        if (!forceRefresh && cachedGenresKey == cacheKey) {
-            cachedGenres?.let { return it }
-        }
+        val cache = genres
+        if (!forceRefresh) cache.entry?.takeIf { it.first == cacheKey }?.let { return it.second }
         val groups = readCatalogPage("genres.php") { doc, _ ->
             val groups = CatalogParser.parseGenres(doc)
             if (groups.isEmpty() && doc.selectFirst("#genres, div.genrebox") == null) {
@@ -113,8 +111,7 @@ class CatalogRepository(
             groups
         }
         if (groups.isNotEmpty()) {
-            cachedGenresKey = cacheKey
-            cachedGenres = groups
+            cache.entry = cacheKey to groups
         }
         return groups
     }

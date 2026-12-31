@@ -242,7 +242,8 @@ internal class UserProfileCoordinator(
                         isBlocked = blockedOutcome?.active ?: (p.isBlocked || locallyBlocked)
                     )
                 } else {
-                    p
+                    _uiState.update { it.copy(isLoadingProfile = false, profile = null, profileError = "帐号已变化，请刷新") }
+                    return@launch
                 }
                 _uiState.update { state ->
                     if (!isCurrentPage(openGen)) return@update state
@@ -302,9 +303,12 @@ internal class UserProfileCoordinator(
                 val rawPosts = fetchUserPosts(target, page)
                 if (!isCurrentPosts(originPageGen, originPostsGen)) return@launch
                 val sameSession = originSession.isSameAs(getSessionKey())
+                if (!sameSession) {
+                    _uiState.update { it.copy(isLoadingPosts = false, postsPage = null) }
+                    return@launch
+                }
                 val enrichedItems = rawPosts.items.map { item ->
                     val id = item.missingTitleTopicId ?: return@map item
-                    if (!sameSession) return@map item
                     val title = getCachedTopicTitle(id)
                     if (title.isNullOrBlank()) item else item.copy(targetTitle = title, missingTitleTopicId = null)
                 }
@@ -318,9 +322,7 @@ internal class UserProfileCoordinator(
                         postsError = null
                     )
                 }
-                if (sameSession) {
-                    resolveMissingTopicTitles(initialPage, originPageGen, originPostsGen, originSession)
-                }
+                resolveMissingTopicTitles(initialPage, originPageGen, originPostsGen, originSession)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {

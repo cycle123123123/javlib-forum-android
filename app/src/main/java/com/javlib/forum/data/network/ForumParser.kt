@@ -648,9 +648,12 @@ object ForumParser {
         val textarea = rightCol.selectFirst("textarea#edit_text")
             ?: rightCol.selectFirst("textarea[name=m_text]")
             ?: rightCol.selectFirst("textarea")
-        val hiddenSig = sigForm?.selectFirst("input[name=signature]")?.attr("value").orEmpty()
-        val currentValue = textarea?.text()?.ifEmpty { hiddenSig } ?: hiddenSig
-        val action = sigForm?.attr("action")?.ifBlank { null }
+        require(sigForm != null && (textarea != null || sigForm.selectFirst("input[name=signature]") != null)) {
+            "无法识别签名表单"
+        }
+        val hiddenSig = sigForm.selectFirst("input[name=signature]")?.attr("value").orEmpty()
+        val currentValue = textarea?.wholeText() ?: hiddenSig
+        val action = sigForm.attr("action")?.ifBlank { null }
             ?: "myac_editsign.php?${System.currentTimeMillis() / 1000}"
 
         return SignaturePage(

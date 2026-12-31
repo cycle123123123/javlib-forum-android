@@ -282,6 +282,7 @@ fun SignatureScreen(
                                 }
                                 BasicTextField(
                                     value = draft,
+                                    enabled = !isBusy,
                                     onValueChange = { if (it.length <= page.maxLength) draft = it },
                                     textStyle = TextStyle(
                                         color = IosColors.Label,
@@ -301,7 +302,7 @@ fun SignatureScreen(
                                     text = "清空签名",
                                     color = IosColors.Red,
                                     fontSize = 12.sp,
-                                    modifier = Modifier.clickable { draft = "" }
+                                    modifier = Modifier.clickable(enabled = !isBusy) { draft = "" }
                                 )
                                 Text(
                                     text = "${draft.length} / ${page.maxLength}",

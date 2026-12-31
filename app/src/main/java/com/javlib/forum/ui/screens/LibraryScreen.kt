@@ -54,7 +54,7 @@ fun LibraryScreen(
     isCheckingBookmarks: Boolean,
     bookmarkCheckProgress: String,
     onCheckBookmarksUpdates: () -> Unit,
-    onOpenRecord: (SavedTopicRecord) -> Unit,
+    onOpenRecord: (SavedTopicRecord, Int) -> Unit,
     onRemoveBookmark: (Int) -> Unit,
     onClearHistory: () -> Unit,
     onOpenVideo: (SavedVideoRecord) -> Unit = {},
@@ -178,7 +178,7 @@ fun LibraryScreen(
                             SavedRecordRow(
                                 record = rec,
                                 showRemoveBookmark = isBookmarks,
-                                onClick = { onOpenRecord(rec) },
+                                onClick = { onOpenRecord(rec, rec.openPage(isBookmarks)) },
                                 onRemoveBookmark = { onRemoveBookmark(rec.topicId) }
                             )
                             if (idx < activeList.lastIndex) {
@@ -506,3 +506,6 @@ private fun SavedRecordRow(
         }
     }
 }
+
+internal fun SavedTopicRecord.openPage(fromBookmarks: Boolean): Int =
+    if (fromBookmarks && hasUpdate && latestTotalPages > 0) latestTotalPages else lastPage

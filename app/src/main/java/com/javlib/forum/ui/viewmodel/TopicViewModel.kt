@@ -92,6 +92,8 @@ class TopicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleHiddenBlock(key: String) = coordinator.toggleHiddenBlock(key)
 
+    fun onSessionChanged() = coordinator.onSessionChanged()
+
     fun submitReplyNative(
         topicId: Int,
         boardId: Int,
@@ -160,6 +162,14 @@ internal class TopicCoordinator(
     )
 
     private data class PostWrite(val session: Long, val topicId: Int, val postId: String, val action: String)
+
+    private var activeReply: PostWrite? = null
+
+    fun onSessionChanged() {
+        if (activeReply?.session != getSessionGeneration()) {
+            _uiState.update { it.copy(isSubmittingReply = false) }
+        }
+    }
 
     private val pendingWrites = java.util.concurrent.ConcurrentHashMap.newKeySet<PostWrite>()
 
@@ -436,6 +446,7 @@ internal class TopicCoordinator(
         fun isCurrent() = pageGeneration.get() == originGen && getSessionGeneration() == write.session
         scope.launch {
             if (!isCurrent()) return@launch
+            activeReply = write
             _uiState.update {
                 if (isCurrent()) it.copy(isSubmittingReply = true, replyError = null) else it
             }
@@ -476,6 +487,11 @@ internal class TopicCoordinator(
                         if (isCurrent()) it.copy(isSubmittingReply = false, replyError = msg) else it
                     }
                     onSnack(msg)
+                }
+            } finally {
+                if (activeReply === write) {
+                    activeReply = null
+                    _uiState.update { it.copy(isSubmittingReply = false) }
                 }
             }
         }.invokeOnCompletion { pendingWrites.remove(write) }

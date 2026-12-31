@@ -81,10 +81,7 @@ fun TopicDetailLayer(
                             pushToBackStack = target.topicId != openDetail.topicId
                         )
                     }
-                    is ForumLinkTarget.Board -> {
-                        topicViewModel.closeAllTopics()
-                        onOpenBoard(target.boardId, target.page)
-                    }
+                    is ForumLinkTarget.Board -> onOpenBoard(target.boardId, target.page)
                     null -> {
                         val videoId = CatalogParser.parseVideoLink(url, mirrorHost)
                         if (videoId != null) {

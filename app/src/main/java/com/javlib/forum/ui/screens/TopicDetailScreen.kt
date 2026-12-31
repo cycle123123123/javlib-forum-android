@@ -135,6 +135,7 @@ fun TopicDetailScreen(
 
     val effectiveOp = opAuthor.ifBlank { detail.opAuthor }
     val isOnlyOpActive = effectiveOp.isNotBlank() && authorFilter.equals(effectiveOp, ignoreCase = true)
+    val blockedKeys = remember(blockedAuthors) { blockedAuthors.mapTo(hashSetOf()) { it.lowercase() } }
     val visiblePosts = remember(detail.posts, authorFilter) {
         val target = authorFilter?.trim().orEmpty()
         if (target.isEmpty()) detail.posts
@@ -331,7 +332,7 @@ fun TopicDetailScreen(
                         textOnlyMode = textOnlyMode,
                         expandedHiddenKeys = expandedHiddenKeys,
                         isFollowed = post.author in followedAuthors,
-                        isBlocked = post.author in blockedAuthors,
+                        isBlocked = post.author.lowercase() in blockedKeys,
                         onToggleHidden = onToggleHidden,
                         onOpenImage = { url -> previewImageUrl = url },
                         onOpenLink = onOpenLink,
@@ -346,7 +347,8 @@ fun TopicDetailScreen(
                             editingPost = null
                             replyTargetPost = null
                             val excerpt = post.rawPlainText.take(300)
-                            replyDraft = "[quote=${post.author} 于 ${post.timestamp} 说:]$excerpt[/quote]\n"
+                            val quote = "[quote=${post.author} 于 ${post.timestamp} 说:]$excerpt[/quote]\n"
+                            if (!replyDraft.startsWith(quote)) replyDraft = quote + replyDraft
                             onClearReplyError()
                             showReplySheet = true
                         },

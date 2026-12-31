@@ -108,8 +108,13 @@ class ForumRepository(
     private suspend fun isChallenge(response: WebViewHttpResponse): Boolean =
         '<' in response.body && parseOffMain { ForumParser.isCloudflareChallenge(response.body) }
 
-    private val searchSessionCache = LruCache<String, Pair<String, String>>(64)
-    private val topicTitleCache = LruCache<Int, String>(256)
+    private class ForumCaches {
+        val searches = LruCache<String, Pair<String, String>>(64)
+        val titles = LruCache<Int, String>(256)
+    }
+
+    // A late result only has a reference to the detached cache for its original session.
+    @Volatile private var caches = ForumCaches()
     private val pmRepository = PmRepository(sessionStore, webEngine)
 
     private suspend inline fun <T> parseOffMain(crossinline block: () -> T): T =
@@ -117,13 +122,13 @@ class ForumRepository(
 
     fun onMirrorOrSessionChanged() {
         webEngine.resetOrigin()
-        searchSessionCache.evictAll()
-        topicTitleCache.evictAll()
+        caches = ForumCaches()
     }
 
-    fun getCachedTopicTitle(topicId: Int): String? = topicTitleCache.get(topicId)
+    fun getCachedTopicTitle(topicId: Int): String? = caches.titles.get(topicId)
 
     suspend fun fetchTopicTitle(topicId: Int): String? {
+        val topicTitleCache = caches.titles
         topicTitleCache.get(topicId)?.let { return it }
         val title = readPage("publictopic.php?id=$topicId&page=1") { doc, _ ->
             doc.selectFirst("div.boxtitle a.topictitle")?.text()?.trim()
@@ -152,11 +157,12 @@ class ForumRepository(
     }
 
     suspend fun fetchBoardTopics(boardId: Int, page: Int = 1, titleQuery: String = ""): TopicListPage {
+        val owner = caches
         val trimmed = titleQuery.trim()
         if (trimmed.isEmpty()) {
             return readPage("publicgroup.php?id=$boardId&page=$page", allowEarlyForumRead = true, detectLoginRedirect = true) { doc, _ ->
                 parseForumListing(doc, boardId, page)
-            }.also(::cacheTopicTitles)
+            }.also { owner.cacheTopicTitles(it) }
         }
 
         if (trimmed.toByteArray(Charsets.UTF_8).size < 2) {
@@ -164,7 +170,7 @@ class ForumRepository(
         }
 
         val cacheKey = "${sessionStore.languagePath}:$boardId:$trimmed"
-        val (resultPath, searchId) = searchSessionCache.get(cacheKey) ?: run {
+        val (resultPath, searchId) = owner.searches.get(cacheKey) ?: run {
             val ajaxUrl = sessionStore.buildUrl("../ajax/ajax_simplesearch.php")
             val resp = webEngine.fetch(
                 url = ajaxUrl,
@@ -203,11 +209,12 @@ class ForumRepository(
             val sid = json.optString("ID", "")
             val pair = urlPath to sid
             if (sid.isNotBlank()) {
-                searchSessionCache.put(cacheKey, pair)
+                owner.searches.put(cacheKey, pair)
             }
             pair
         }
 
+        if (owner !== caches) throw IOException("搜索会话已变化，请重新搜索")
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
         val searchUrl = if (page <= 1) {
             "$resultPath?id=$boardId&searchid=$searchId&keyword=$encoded"
@@ -217,12 +224,12 @@ class ForumRepository(
         return readPage(searchUrl, detectLoginRedirect = true) { doc, _ ->
             parseForumListing(doc, boardId, page)
         }
-            .also(::cacheTopicTitles)
+            .also { owner.cacheTopicTitles(it) }
     }
 
-    private fun cacheTopicTitles(page: TopicListPage) {
+    private fun ForumCaches.cacheTopicTitles(page: TopicListPage) {
         page.topics.forEach { topic ->
-            if (topic.title.isNotBlank()) topicTitleCache.put(topic.id, topic.title)
+            if (topic.title.isNotBlank()) titles.put(topic.id, topic.title)
         }
     }
 
@@ -296,6 +303,7 @@ class ForumRepository(
 
     suspend fun fetchTopicDetail(topicId: Int, boardId: Int, page: Int = 1): TopicDetailPage {
         val origin = sessionStore.baseOrigin
+        val topicTitleCache = caches.titles
         val detail = readPage("publictopic.php?id=$topicId&page=$page", detectLoginRedirect = true) { doc, response ->
             ForumParser.parseTopicDetail(
                 doc = doc,
@@ -348,24 +356,6 @@ class ForumRepository(
         }
     }
 
-    suspend fun removeFavUser(user: SocialUserItem): FavUsersPage {
-        // Official main.min.js endpoint: POST ../ajax/ajax_favoriteremove_user.php with u=<userId>&type=
-        val resp = webEngine.fetch(
-            url = sessionStore.buildUrl("../ajax/ajax_favoriteremove_user.php"),
-            postForm = mapOf("u" to user.username.trim(), "type" to "")
-        )
-        if (isChallenge(resp)) {
-            throw CloudflareChallengeException(sessionStore.buildUrl("mv_favusers.php"))
-        }
-        android.util.Log.d("JavLibForum", "ajax_favoriteremove_user resp: ${resp.body.take(150)}")
-        val json = runCatching { JSONObject(resp.body) }.getOrNull()
-        val err = json?.optInt("ERROR", 0) ?: 0
-        if (err != 1) {
-            throw IOException(if (err == -2) "请先登录帐号" else "取消关注失败 (错误码 $err)")
-        }
-        return fetchFavUsers()
-    }
-
     suspend fun fetchSignaturePage(): SignaturePage {
         return readPage("myac_editsign.php", requiresLogin = true) { doc, _ ->
             ForumParser.parseSignaturePage(doc)
@@ -392,27 +382,55 @@ class ForumRepository(
                 throw IOException("保存签名失败 (HTTP ${resp.statusCode})")
             }
         }
-        return fetchSignaturePage()
+        val saved = fetchSignaturePage()
+        if (saved.currentSignature.replace("\r\n", "\n").trim() != newSignature.replace("\r\n", "\n").trim()) {
+            throw IOException("未能确认签名已更新，请核对网页")
+        }
+        return saved
+    }
+
+    private fun currentBlacklist(): BlacklistPage {
+        val site = sessionStore.siteBlocks()
+        val imported = sessionStore.importedBlocks()
+        return BlacklistPage((site + imported).distinctBy { it.lowercase() }.map {
+            SocialUserItem(it, if (it in site) "站点黑名单" else "本机导入")
+        })
     }
 
     suspend fun fetchBlacklistPage(): BlacklistPage {
-        // Official myac_blacklist.php stores the blacklist CSV in localStorage["Blacklist"]
-        val lsCsv = webEngine.getLocalStorage("Blacklist")
-        val csv = when {
-            !lsCsv.isNullOrBlank() && lsCsv != "undefined" && lsCsv != "null" -> {
-                sessionStore.blacklistCsv = lsCsv
-                lsCsv
+        val owner = sessionStore.blockOwner
+        if (sessionStore.canReadWebBlocks) {
+            val csv = webEngine.getLocalStorage("Blacklist")
+            check(owner == sessionStore.blockOwner) { "帐号已变化" }
+            if (csv != null && csv != "undefined" && csv != "null") {
+                sessionStore.blacklistCsv = csv
+                sessionStore.markWebBlocksOwner()
             }
-            else -> sessionStore.blacklistCsv
         }
-        val names = csv.split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        return BlacklistPage(names.map { SocialUserItem(username = it, subtitle = "已同步黑名单") })
+        return currentBlacklist()
+    }
+
+    private suspend fun commitSiteBlocks(owner: String, csv: String): BlacklistPage {
+        check(owner == sessionStore.blockOwner) { "帐号已变化" }
+        sessionStore.blacklistCsv = csv
+        sessionStore.markWebBlocksOwner(pending = true)
+        try {
+            webEngine.setLocalStorage("Blacklist", csv)
+            val confirmed = webEngine.getLocalStorage("Blacklist")
+            if (confirmed == csv && owner == sessionStore.blockOwner && sessionStore.blacklistCsv == csv) {
+                sessionStore.markWebBlocksOwner()
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The POST already succeeded. Keep the confirmed snapshot instead of replaying the write.
+        }
+        check(owner == sessionStore.blockOwner) { "帐号已变化" }
+        return currentBlacklist()
     }
 
     suspend fun addBlacklistUser(username: String): BlacklistPage {
+        val owner = sessionStore.blockOwner
         val target = username.trim()
         // Official main.min.js: POST ../ajax/ajax_blacklist_user.php with u=<userId>&type=1
         val resp = webEngine.fetch(
@@ -430,20 +448,20 @@ class ForumRepository(
             throw IOException("拉黑失败 (错误码 $err)，请确认用户名存在且已登录")
         }
         val blacked = if (json.has("BLACKED") && !json.isNull("BLACKED")) json.optString("BLACKED", "") else ""
-        if (blacked.isNotBlank() && blacked != "undefined" && blacked != "null") {
-            sessionStore.blacklistCsv = blacked
-            webEngine.setLocalStorage("Blacklist", blacked)
-        } else {
-            val merged = (sessionStore.blacklistCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() } + target)
-                .distinct().joinToString(",")
-            sessionStore.blacklistCsv = merged
-            webEngine.setLocalStorage("Blacklist", merged)
-        }
-        return fetchBlacklistPage()
+        val next = blacked.takeUnless { it.isBlank() || it == "undefined" || it == "null" }
+            ?: (sessionStore.siteBlocks() + target).joinToString(",")
+        return commitSiteBlocks(owner, next)
     }
 
     suspend fun removeBlacklistUser(user: SocialUserItem): BlacklistPage {
+        val owner = sessionStore.blockOwner
         val target = user.username.trim()
+        if (sessionStore.importedBlocks().any { it.equals(target, true) } &&
+            sessionStore.siteBlocks().none { it.equals(target, true) }
+        ) {
+            sessionStore.removeImportedBlock(target)
+            return currentBlacklist()
+        }
         // Official main.min.js: POST ../ajax/ajax_blacklist_user.php with u=<userId>&type=0
         val resp = webEngine.fetch(
             url = sessionStore.buildUrl("../ajax/ajax_blacklist_user.php"),
@@ -467,9 +485,9 @@ class ForumRepository(
                 .filter { it.isNotEmpty() && !it.equals(target, ignoreCase = true) }
                 .joinToString(",")
         }
-        sessionStore.blacklistCsv = nextCsv
-        webEngine.setLocalStorage("Blacklist", nextCsv)
-        return fetchBlacklistPage()
+        check(owner == sessionStore.blockOwner) { "帐号已变化" }
+        sessionStore.removeImportedBlock(target)
+        return commitSiteBlocks(owner, nextCsv)
     }
 
     suspend fun fetchCommentedList(page: Int = 1): CommentedListPage {

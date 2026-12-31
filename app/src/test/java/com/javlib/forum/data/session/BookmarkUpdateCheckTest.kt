@@ -1,6 +1,7 @@
 package com.javlib.forum.data.session
 
 import com.javlib.forum.data.model.SavedTopicRecord
+import com.javlib.forum.ui.screens.openPage
 import com.javlib.forum.data.model.TopicDetailPage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
@@ -284,4 +285,30 @@ class BookmarkUpdateCheckTest {
         assertTrue(snack.contains("未发现新的收藏回复"))
         assertTrue(snack.contains("跳过 1 篇已变更项"))
     }
+
+    @Test
+    fun olderPageVisitDoesNotAcknowledgeNewLastPage() = runBlocking {
+        val old = sampleBookmark(1, lastPage = 2, knownPages = 2, knownPosts = 10)
+        val record = recordVisit(sampleDetail(1, 3, 10).copy(currentPage = 1), old, null, 2L)
+        assertEquals(2, record.lastKnownTotalPages)
+        assertEquals(10, record.lastKnownPostCount)
+        val state = MutableStateFlow(AppSessionState(bookmarks = listOf(record)))
+        runBookmarkUpdatesCheck(state, AtomicLong(), { _, page ->
+            assertEquals(3, page)
+            sampleDetail(1, 3, 1)
+        }, {}, {})
+        assertTrue(state.value.bookmarks.single().hasUpdate)
+        val read = recordVisit(sampleDetail(1, 3, 1).copy(currentPage = 3), state.value.bookmarks.single(), null, 3L)
+        assertFalse(read.hasUpdate)
+        assertEquals(1, read.lastKnownPostCount)
+    }
+
+
+    @Test
+    fun historyOpensDisplayedPageWhileBookmarkFollowsUpdates() {
+        val row = sampleBookmark(1, lastPage = 1, hasUpdate = true).copy(latestTotalPages = 5)
+        assertEquals(1, row.openPage(fromBookmarks = false))
+        assertEquals(5, row.openPage(fromBookmarks = true))
+    }
+
 }

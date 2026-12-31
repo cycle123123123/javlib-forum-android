@@ -40,7 +40,11 @@ data class PmUiState(
     val pmModalBodyDraft: String = "",
     val isSendingPmModal: Boolean = false,
     val pmModalError: String? = null
-)
+) {
+    internal fun hasEditedModal(): Boolean =
+        pmModalBodyDraft.isNotEmpty() || pmModalSubjectDraft != pmModalInitialSubject ||
+            pmModalRecipientDraft != pmModalRecipient.orEmpty()
+}
 
 class PmViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as JavLibApplication
@@ -86,7 +90,15 @@ class PmViewModel(application: Application) : AndroidViewModel(application) {
         coordinator.cancelPendingRequestsForSessionChange(clearDrafts = ownerChanged)
     }
 
-    fun openPmCompose(recipient: String = "") = coordinator.openPmCompose(recipient)
+    private fun canCompose(): Boolean {
+        if (accountKey().second != null) return true
+        appStateStore.openLoginWebView()
+        return false
+    }
+
+    fun openPmCompose(recipient: String = "") {
+        if (canCompose()) coordinator.openPmCompose(recipient)
+    }
 
     fun closePmCompose() = coordinator.closePmCompose()
 
@@ -96,8 +108,9 @@ class PmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updatePmBodyDraft(body: String) = coordinator.updatePmBodyDraft(body)
 
-    fun openPmModal(recipient: String, initialSubject: String = "") =
-        coordinator.openPmModal(recipient, initialSubject)
+    fun openPmModal(recipient: String, initialSubject: String = "") {
+        if (canCompose()) coordinator.openPmModal(recipient, initialSubject)
+    }
 
     fun closePmModal() = coordinator.closePmModal()
 

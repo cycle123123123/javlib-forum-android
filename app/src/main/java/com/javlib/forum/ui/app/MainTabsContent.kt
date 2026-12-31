@@ -123,12 +123,7 @@ fun MainTabContent(
             isCheckingBookmarks = sessionState.isCheckingBookmarks,
             bookmarkCheckProgress = sessionState.bookmarkCheckProgress,
             onCheckBookmarksUpdates = { appStateStore.checkBookmarksUpdates() },
-            onOpenRecord = { rec ->
-                val targetPage = if (rec.hasUpdate && rec.latestTotalPages > 0) {
-                    rec.latestTotalPages
-                } else {
-                    rec.lastPage
-                }
+            onOpenRecord = { rec, targetPage ->
                 onOpenTopic(rec.topicId, rec.boardId, targetPage, rec.boardName)
             },
             onRemoveBookmark = { tid -> appStateStore.removeBookmark(tid) },

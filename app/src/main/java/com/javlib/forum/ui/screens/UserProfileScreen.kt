@@ -239,7 +239,7 @@ fun UserProfileScreen(
                                 text = if (followed) "已关注（点击取消）" else "关注坛友",
                                 bg = if (followed) IosColors.GreenSoft else IosColors.Fill,
                                 fg = if (followed) IosColors.Green else IosColors.Label,
-                                enabled = !state.isMutatingRelation && !state.isLoadingProfile,
+                                enabled = state.profile != null && !state.isMutatingRelation && !state.isLoadingProfile,
                                 onClick = onToggleFollow
                             )
                             val blocked = profile?.isBlocked == true
@@ -247,7 +247,7 @@ fun UserProfileScreen(
                                 text = if (blocked) "已拉黑（点击移出）" else "拉黑",
                                 bg = if (blocked) IosColors.RedSoft else IosColors.Fill,
                                 fg = if (blocked) IosColors.Red else IosColors.SecondaryLabel,
-                                enabled = !state.isMutatingRelation && !state.isLoadingProfile,
+                                enabled = state.profile != null && !state.isMutatingRelation && !state.isLoadingProfile,
                                 onClick = onToggleBlock
                             )
                             if (onFilterTopicAuthor != null && displayName.isNotBlank()) {

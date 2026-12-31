@@ -12,6 +12,7 @@ import com.javlib.forum.ui.viewmodel.PmViewModel
 
 @Composable
 fun ComposeTopicLayer(
+    onCancel: () -> Unit,
     feedState: FeedUiState,
     feedViewModel: FeedViewModel,
     onTopicPublished: (topicId: Int, boardId: Int, page: Int, boardName: String) -> Unit
@@ -27,7 +28,7 @@ fun ComposeTopicLayer(
             onSelectBoard = { feedViewModel.setComposeBoardId(it) },
             onTitleChange = { feedViewModel.updateComposeTitle(it) },
             onBodyChange = { feedViewModel.updateComposeBody(it) },
-            onCancel = { feedViewModel.closeComposeTopic() },
+            onCancel = onCancel,
             onPublish = {
                 feedViewModel.submitNewTopicNative { tid, bid, p ->
                     val bName = feedViewModel.uiState.value.boards.find { it.id == bid }?.name ?: "大众论坛"
@@ -57,6 +58,7 @@ fun PmDetailLayer(
 
 @Composable
 fun PmComposeModalLayer(
+    onBack: () -> Unit,
     pmState: PmUiState,
     pmViewModel: PmViewModel
 ) {
@@ -70,7 +72,7 @@ fun PmComposeModalLayer(
             onRecipientChange = { pmViewModel.updatePmModalRecipientDraft(it) },
             onSubjectChange = { pmViewModel.updatePmModalSubjectDraft(it) },
             onBodyChange = { pmViewModel.updatePmModalBodyDraft(it) },
-            onBack = { pmViewModel.closePmModal() },
+            onBack = onBack,
             onSend = { pmViewModel.sendPmFromModal() }
         )
     }

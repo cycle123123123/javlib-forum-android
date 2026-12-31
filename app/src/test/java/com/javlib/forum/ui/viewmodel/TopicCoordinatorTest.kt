@@ -256,4 +256,44 @@ class TopicCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun identityChangeUnlocksReplyWithoutApplyingOldSuccess() {
+        var generation = 0L
+        val gate = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val coordinator = TopicCoordinator(
+                scope = scope,
+                fetchTopicDetail = { id, _, page -> topicDetail(id, page) },
+                submitPublicPost = { _, id, _, _, _, _ ->
+                    gate.await()
+                    SubmitPostResult(id, 2, "p1")
+                },
+                deletePublicPost = { false },
+                followUser = { "" },
+                blockUser = { emptySet() },
+                onRecordHistory = {},
+                onAddFollowedAuthor = {},
+                onSetBlockedAuthors = {},
+                onCloudflare = {},
+                onLoginRequired = {},
+                onSnack = {},
+                getSessionGeneration = { generation }
+            )
+            coordinator.openTopic(100)
+            var applied = false
+            coordinator.submitReplyNative(100, 11, "T", "", "body") { applied = true }
+            assertEquals(true, coordinator.uiState.value.isSubmittingReply)
+            generation++
+            coordinator.onSessionChanged()
+            assertFalse(coordinator.uiState.value.isSubmittingReply)
+            gate.complete(Unit)
+            assertFalse(applied)
+            assertFalse(coordinator.uiState.value.isSubmittingReply)
+        } finally {
+            scope.cancel()
+        }
+    }
+
 }

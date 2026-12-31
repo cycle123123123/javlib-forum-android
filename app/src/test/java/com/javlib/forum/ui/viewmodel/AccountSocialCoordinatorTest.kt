@@ -52,7 +52,7 @@ class AccountSocialCoordinatorTest {
         val scope: CoroutineScope,
         var sessionGen: Long = 1L,
         var fetchFavImpl: suspend () -> FavUsersPage = { FavUsersPage(emptyList()) },
-        var removeFavImpl: suspend (SocialUserItem) -> FavUsersPage = { error("Unexpected write") },
+        var removeFavImpl: suspend (SocialUserItem) -> FavUsersPage? = { error("Unexpected write") },
         var fetchSigImpl: suspend () -> SignaturePage = { SignaturePage("", "sig", "signature", emptyMap()) },
         var saveSigImpl: suspend (SignaturePage, String) -> SignaturePage = { page, text ->
             page.copy(currentSignature = text)
@@ -813,4 +813,24 @@ class AccountSocialCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun confirmedRemovalDoesNotDependOnFollowUpRead() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var reads = 0
+            val h = Harness(
+                scope = scope,
+                fetchFavImpl = { check(++reads == 1); favPage("Alice", "Bob") },
+                removeFavImpl = { null }
+            )
+            h.coordinator.openSocialPage(SocialSubPage.FAV_USERS)
+            h.coordinator.removeFavUser(user("Alice"))
+            assertEquals(listOf("Bob"), h.coordinator.uiState.value.favUsersPage!!.users.map { it.username })
+            assertEquals(1, reads)
+        } finally {
+            scope.cancel()
+        }
+    }
+
 }

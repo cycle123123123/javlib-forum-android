@@ -67,6 +67,9 @@ class LocalDataBackupTest {
     @Test
     fun rejectsMalformedWrongFormatAndUnsupportedVersion() {
         assertTrue(decodeLocalBackup("").isFailure)
+        assertTrue(decodeLocalBackup("{}").isFailure)
+        assertTrue(decodeLocalBackup("""{"topicBookmarks":"oops"}""").isFailure)
+        assertTrue(decodeLocalBackup(encodeLocalBackup(LocalBackupSnapshot())).isSuccess)
         assertTrue(decodeLocalBackup("{bad-json").isFailure)
         assertTrue(decodeLocalBackup("""{"format":"other-app","version":1}""").isFailure)
         assertTrue(decodeLocalBackup("""{"format":"javlib-forum-backup","version":99}""").isFailure)
@@ -112,4 +115,13 @@ class LocalDataBackupTest {
         assertEquals(listOf("CODE-1", "CODE-2"), merged.catalogSearchHistory.take(2))
         assertEquals(setOf("Spammer", "NewTroll"), merged.blockedAuthors)
     }
+
+    @Test
+    fun rejectOversizedInputAndDamagedRecords() {
+        assertEquals("abc", readBackupText("abc".byteInputStream(), 3))
+        assertTrue(runCatching { readBackupText("abcd".byteInputStream(), 3) }.isFailure)
+        assertTrue(decodeLocalBackup("""{"topicHistory":[{}]}""").isFailure)
+        assertTrue(decodeLocalBackup("""{"blockedAuthors":["fixture"]}""").isSuccess)
+    }
+
 }

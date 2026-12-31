@@ -106,12 +106,13 @@ internal suspend fun runBookmarkUpdatesCheck(
 
     try {
         for ((idx, rec) in targets.withIndex()) {
+            if (idx > 0 && delayMs > 0) delay(delayMs)
             if (generationCounter.get() != gen) return
             stateFlow.update { s ->
                 if (generationCounter.get() != gen) s
                 else s.copy(bookmarkCheckProgress = "${idx + 1}/${targets.size}")
             }
-            val targetPage = rec.lastKnownTotalPages.coerceAtLeast(rec.lastPage)
+            val targetPage = maxOf(rec.lastKnownTotalPages, rec.lastPage, rec.latestTotalPages)
             val detail = try {
                 fetchDetail(rec, targetPage)
             } catch (e: CancellationException) {
@@ -145,9 +146,6 @@ internal suspend fun runBookmarkUpdatesCheck(
                 latestPostCount = newPostCount,
                 hasNew = hasNew
             )
-            if (idx < targets.lastIndex && delayMs > 0L) {
-                delay(delayMs)
-            }
         }
 
         var toSave: List<SavedTopicRecord>? = null

@@ -2,6 +2,14 @@
 
 > 当前基线版本：**`v1.3.4`**（`versionCode = 20`，功能 commit `840b0b1`）
 
+## 2026-12-31 体检修复（未发布）
+
+- 第一批覆盖 F01、F02、F07、F08、F10、F19。调整影片回包、CI 启动方式、续看目标、评论语言、回复引用和追更检查节流。
+- 第二批覆盖 F03–F06、F09、F11、F12、F14–F16。调整会话变化后的编辑器与资料、屏蔽归属、追更基线、搜索、导入、私信登录及社交写入反馈。
+- 第三批覆盖 F13、F17、F18，统一版块跳转、缓存清理反馈和高级搜索分类重试。同步调整 U01–U03 的网页返回、编辑中退出确认和标签选中语义。
+- 第四批复现 R04 后改为按缓存实例隔离晚到结果，合并影评和评论的重复续页逻辑，保留独立请求状态。没有裁剪回退栈或更换存储框架。
+- 本地离线验证通过。真机（2109119BC）覆盖安装和启动正常，论坛、影片、收藏、私信、我的可切换；公开主题可打开并返回论坛列表顶部，未见崩溃。MIUI 拒绝 ADB 自动点按，导航由用户手动操作。Linux CI、文件选择和持久化、帐号切换及登录写入路径仍未验证；未进行线上写入。
+
 ## 已完成
 
 - **论坛核心**：版块列表、帖子分页、标题/坛友搜索、帖子详情、引用/隐藏块、发帖/回复/编辑/删帖、楼层图片缩放与保存、作者筛选；已移除论坛顶部冗余搜索历史堆积（`v1.2.2`）。
@@ -12,6 +20,8 @@
 - **私信、帐号与社交**：收发件箱隔离、未读计数、关注/黑名单/签名档/评论记录、登录与 Cloudflare 会话同步、原生退出登录、恢复必要原站网页操作入口（`v1.2.4`）。
 - **应用内更新与发布脚本**：GitHub Releases 检查更新（支持 API 403/429 自动降级至网页版 Release 链路）、Root 静默安装、[scripts/publish_release.ps1](../scripts/publish_release.ps1) 安全发布流水线。
 - **工程文档与协作规范**：新增 `README.md`、`AGENTS.md`、`docs/ARCHITECTURE.md`、`docs/PROGRESS.md`、`CHANGELOG.md`。
+
+合成性能观察（R01、R02）使用桌面 JVM，0、1,000、10,000 条影片记录解码中位数分别约 0.003、5.61、33.93 ms。100 轮交替打开列表和详情再退 200 次恢复初始状态。并行构建期间的结果不能直接推算 Android 首帧、堆占用或性能变化。
 
 ## 待处理（Backlog）
 
@@ -31,6 +41,10 @@
 
 | 时间 | 范围 | 命令 / 环境 | 结果 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-31 | 小米 2109119BC 真机导航回归 | `adb install -r`、手动切换五个底部标签、进入公开主题并系统返回、检查 `logcat` | 首页与五个标签可用，主题返回论坛顶部，未发现 `FATAL EXCEPTION`；MIUI 阻止 ADB 自动点按，未测试线上写入 |
+| 2026-12-31 | 第三、第四批 | `.\gradlew.bat --offline testDebugUnitTest assembleDebug lintDebug` | 30 组 238 项通过，Debug 构建成功，Lint 0 错误、1 条既有警告 |
+| 2026-12-31 | 隔离副本 14 项合成检查 | 抽取入口、假请求、AndroidX 返回分发和 Coil 临时磁盘缓存 | 全部通过。标题与分类旧请求在修复前可重新填充缓存，修复后不会。未做实际触屏或读屏测试 |
+| 2026-12-31 | 体检第一、第二批修复 | `.\gradlew.bat --offline testDebugUnitTest assembleDebug lintDebug` | 30 组 236 项通过，0 失败、0 跳过，Debug 构建成功，Lint 0 错误、1 条既有 DataExtractionRules 警告 |
 | 2026-12-29 | 修复 `class="smalldarkbutton hidden"` 导致想看/看过/拥有全亮 | `.\gradlew.bat testDebugUnitTest assembleRelease` | 验证中 |
 | 2026-12-29 | 修复隐藏 `.smalldarkbutton` 导致想看/看过/拥有全亮误判 | `.\gradlew.bat testDebugUnitTest assembleRelease` | 验证中 |
 | 2026-12-29 | 修复影评 `table.review` 解析 + 评论/影评 `videocomments.php` 分页与全部语言切换 | `.\gradlew.bat testDebugUnitTest assembleDebug` | 30 suites / 226 项单测通过，0 失败，Debug 构建成功 |

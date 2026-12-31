@@ -3,6 +3,8 @@ package com.javlib.forum.ui.viewmodel
 import com.javlib.forum.data.model.CatalogListTarget
 import com.javlib.forum.data.model.CatalogSearchType
 import com.javlib.forum.data.model.CatalogSection
+import com.javlib.forum.data.model.VideoComment
+import com.javlib.forum.data.model.VideoCommentPage
 import com.javlib.forum.data.model.VideoDetail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -145,6 +147,51 @@ class CatalogViewModelLogicTest {
 
         state = state.withSearchHistoryAdded("code-5")
         assertEquals(10, state.searchHistory.size)
-        assertEquals("code-5", state.searchHistory.first())
+        assertEquals(listOf("code-5") + (12 downTo 3).filter { it != 5 }.map { "CODE-$it" }, state.searchHistory)
     }
+
+    @Test fun delayedUpdatesBelongToOneEntryAndRevision() {
+        val original = VideoDetailState("A", isSubmittingRating = true)
+        val covered = CatalogUiState().pushVideoDetailState(original)
+            .pushSubListState(CatalogSubListState(CatalogListTarget.Genre("g", "test")))
+        val done = covered.updateVideoEntry(original) { it.copy(isSubmittingRating = false) }
+        assertEquals(false, done.popTopOverlay().activeVideoDetail?.isSubmittingRating)
+        for (next in listOf(VideoDetailState("B"), VideoDetailState("A"), original.newRevision())) {
+            val state = CatalogUiState().pushVideoDetailState(next)
+            assertEquals(state, state.updateVideoEntry(original) { it.copy(error = "stale") })
+        }
+    }
+
+
+    @Test
+    fun discussionPagesAdvanceIndependentlyAndReplacePreview() {
+        val preview = VideoComment("user", "date", "preview")
+        val first = preview.copy(content = "first")
+        val second = preview.copy(content = "second")
+        val detail = VideoDetail(
+            videoId = "fixture", code = "", title = "", coverUrl = "", releaseDate = "",
+            lengthMinutes = "", director = null, maker = null, label = null, score = "",
+            genres = emptyList(), cast = emptyList(), reviews = listOf(preview), comments = listOf(preview)
+        )
+        val start = VideoDetailState("fixture", detail = detail, reviewsHasMore = true,
+            commentsHasMore = true, isLoadingMoreReviews = true)
+        assertNull(start.nextDiscussionPage(reviews = true))
+        assertEquals(1, start.nextDiscussionPage(reviews = false))
+        val loaded = start.withDiscussionPage(detail, false, 1, VideoCommentPage(listOf(first), 1, 2, true))
+        assertEquals(listOf(first), loaded.detail?.comments)
+        assertEquals(2, loaded.nextDiscussionPage(reviews = false))
+        val done = loaded.withDiscussionPage(
+            loaded.detail!!, false, 2, VideoCommentPage(listOf(first, second), 2, 2, false)
+        )
+        assertNull(done.nextDiscussionPage(reviews = false))
+        assertEquals(listOf(first, second), done.detail?.comments)
+        assertEquals(listOf(preview), done.detail?.reviews)
+        assertTrue(done.isLoadingMoreReviews)
+        val reviewed = done.withDiscussionPage(done.detail!!, true, 1, VideoCommentPage(listOf(second), 1, 1, false))
+        assertEquals(listOf(second), reviewed.detail?.reviews)
+        assertEquals(listOf(first, second), reviewed.detail?.comments)
+        assertEquals(2, reviewed.commentsLoadedPage)
+        assertEquals(1, reviewed.reviewsLoadedPage)
+    }
+
 }

@@ -7,6 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal class LocalForumRecords(
     private val store: SessionStore,
@@ -14,6 +17,11 @@ internal class LocalForumRecords(
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val writer = Dispatchers.IO.limitedParallelism(1)
+
+    private val imports = Mutex()
+
+    suspend fun <T> importBackup(block: suspend () -> T): T =
+        scope.async(writer) { imports.withLock { block() } }.await()
 
     fun loadBookmarks() = store.loadBookmarks()
 

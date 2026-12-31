@@ -352,7 +352,7 @@ internal class PmComposerController(
             } catch (e: LoginRequiredException) {
                 handleSendFailure(
                     submission = submission,
-                    error = "登录已失效，请重新登录；草稿已保留，登录后可重新发送",
+                    error = "请重新登录。登录身份变化时将清空草稿，请先保留正文",
                     sideEffect = onLoginRequired
                 )
             } catch (e: Exception) {

@@ -13,6 +13,7 @@ import com.javlib.forum.data.model.ComboSearchDraft
 import com.javlib.forum.data.model.GenreGroup
 import com.javlib.forum.data.model.StarListPage
 import com.javlib.forum.data.model.VideoDetail
+import com.javlib.forum.data.model.VideoCommentPage
 import com.javlib.forum.data.model.VideoFavoriteType
 import com.javlib.forum.data.model.VideoListPage
 import com.javlib.forum.data.model.VideoSearchResult
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
@@ -60,8 +62,28 @@ data class VideoDetailState(
     val reviewsHasMore: Boolean = false,
     val isLoadingMoreReviews: Boolean = false,
     val allLanguagesComments: Boolean = false,
+    val revision: Long = 0,
     val entryId: String = UUID.randomUUID().toString()
 )
+
+internal fun VideoDetailState.newRevision() = copy(
+    revision = revision + 1,
+    isLoadingMoreComments = false,
+    isLoadingMoreReviews = false,
+    activeFavoriteAction = null,
+    isSubmittingRating = false
+)
+
+internal fun CatalogUiState.updateVideoEntry(
+    owner: VideoDetailState,
+    transform: (VideoDetailState) -> VideoDetailState
+): CatalogUiState {
+    val index = videoDetailStack.indexOfFirst { it.entryId == owner.entryId && it.revision == owner.revision }
+    if (index < 0) return this
+    val stack = videoDetailStack.toMutableList()
+    stack[index] = transform(stack[index])
+    return copy(videoDetailStack = stack)
+}
 
 data class CatalogUiState(
     val activeSection: CatalogSection = CatalogSection.NEW_RELEASE,
@@ -169,6 +191,15 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     private val subListGen = AtomicLong(0L)
     private val detailGen = AtomicLong(0L)
 
+    private var searchJob: Job? = null
+    private var lookupJob: Job? = null
+
+    fun cancelSearch() {
+        searchJob?.cancel()
+        lookupJob?.cancel()
+        _uiState.update { it.copy(isSubmittingSearch = false, isLookingUpCombo = false) }
+    }
+
     private var mainJob: Job? = null
     private var subListJob: Job? = null
     private var detailJob: Job? = null
@@ -185,6 +216,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         if (current.activeSection == section && current.hasLoadedInitial && !current.isLoadingMain && current.mainError == null) {
             return
         }
+        cancelSearch()
         _uiState.update {
             it.copy(
                 activeSection = section,
@@ -195,22 +227,6 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 mainError = null,
                 mainIsCloudflareError = false
             )
-        }
-        if (section == CatalogSection.ADVANCED_SEARCH) {
-            mainJob?.cancel()
-            mainGen.incrementAndGet()
-            _uiState.update { it.copy(isLoadingMain = false, hasLoadedInitial = true) }
-            if (_uiState.value.genreGroups.isEmpty()) {
-                viewModelScope.launch {
-                    runCatching { catalogRepo.fetchGenres(forceRefresh = false) }
-                        .onSuccess { groups ->
-                            _uiState.update {
-                                if (it.genreGroups.isEmpty()) it.copy(genreGroups = groups) else it
-                            }
-                        }
-                }
-            }
-            return
         }
         loadActiveSection(page = 1, forceRefresh = false)
     }
@@ -258,6 +274,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateSearchType(type: CatalogSearchType) {
+        if (type != _uiState.value.searchType) cancelSearch()
         _uiState.update { it.copy(searchType = type) }
     }
 
@@ -273,6 +290,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val searchType = current.searchType
+        if (current.isSubmittingSearch) return
         if (searchType.simpleAjaxType == null) {
             var updatedHistory: List<String>? = null
             _uiState.update { state ->
@@ -286,11 +304,12 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             appStateStore.showSnack("请至少输入 2 个字符")
             return
         }
-        if (current.isSubmittingSearch) return
         _uiState.update { it.copy(isSubmittingSearch = true) }
-        viewModelScope.launch {
+        val session = appStateStore.currentSessionGeneration()
+        searchJob = viewModelScope.launch {
             try {
                 val resolved = catalogRepo.submitSimpleSearch(searchType, kw)
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 var updatedHistory: List<String>? = null
                 _uiState.update { state ->
                     state.copy(isSubmittingSearch = false).withSearchHistoryAdded(kw).also {
@@ -302,13 +321,16 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 appStateStore.openCloudflareWebView(e.targetUrl)
             } catch (e: LoginRequiredException) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 appStateStore.showSnack(e.message ?: "请先登录")
                 appStateStore.openLoginWebView()
             } catch (e: Exception) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "搜索失败，请稍后重试")
             }
@@ -327,6 +349,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun resetComboDraft() {
+        lookupJob?.cancel()
         _uiState.update {
             it.copy(
                 comboDraft = ComboSearchDraft(),
@@ -338,6 +361,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearComboLookup() {
+        lookupJob?.cancel()
         _uiState.update {
             it.copy(
                 comboLookupKind = null,
@@ -348,6 +372,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun lookupComboOptions(kind: ComboLookupKind, query: String) {
+        clearComboLookup()
         val clean = query.trim()
         if (clean.length < 2) {
             appStateStore.showSnack("请至少输入 2 个字符后再查找")
@@ -360,9 +385,11 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 isLookingUpCombo = true
             )
         }
-        viewModelScope.launch {
+        val session = appStateStore.currentSessionGeneration()
+        lookupJob = viewModelScope.launch {
             try {
                 val results = catalogRepo.lookupComboOptions(kind, clean)
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update {
                     if (it.comboLookupKind == kind) {
                         it.copy(comboLookupResults = results, isLookingUpCombo = false)
@@ -376,9 +403,11 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isLookingUpCombo = false) }
                 appStateStore.openCloudflareWebView(e.targetUrl)
             } catch (e: Exception) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isLookingUpCombo = false) }
                 appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "查找失败，请重试")
             }
@@ -394,22 +423,27 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         }
         if (current.isSubmittingSearch) return
         _uiState.update { it.copy(isSubmittingSearch = true) }
-        viewModelScope.launch {
+        val session = appStateStore.currentSessionGeneration()
+        searchJob = viewModelScope.launch {
             try {
                 val resolved = catalogRepo.submitComboSearch(draft)
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 onStarted()
                 openSubList(resolved)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CloudflareChallengeException) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 appStateStore.openCloudflareWebView(e.targetUrl)
             } catch (e: LoginRequiredException) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 appStateStore.showSnack(e.message ?: "请先登录")
                 appStateStore.openLoginWebView()
             } catch (e: Exception) {
+                if (!isActive || session != appStateStore.currentSessionGeneration()) return@launch
                 _uiState.update { it.copy(isSubmittingSearch = false) }
                 appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "多重筛选失败，请稍后重试")
             }
@@ -429,8 +463,8 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     fun loadActiveSection(page: Int = 1, forceRefresh: Boolean = false) {
         val current = _uiState.value
         val section = current.activeSection
-        if (section == CatalogSection.ADVANCED_SEARCH) return
-        if (section == CatalogSection.GENRES && !forceRefresh && current.genreGroups.isNotEmpty()) {
+        if ((section == CatalogSection.GENRES || section == CatalogSection.ADVANCED_SEARCH) &&
+            !forceRefresh && current.genreGroups.isNotEmpty()) {
             _uiState.update {
                 it.copy(
                     isLoadingMain = false,
@@ -451,7 +485,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         mainJob = viewModelScope.launch {
             try {
                 when (section) {
-                    CatalogSection.GENRES -> {
+                    CatalogSection.GENRES, CatalogSection.ADVANCED_SEARCH -> {
                         val groups = catalogRepo.fetchGenres(forceRefresh = forceRefresh)
                         if (mainGen.get() == gen) {
                             _uiState.update {
@@ -493,7 +527,6 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                     }
-                    CatalogSection.ADVANCED_SEARCH -> Unit
                     else -> {
                         val result = catalogRepo.fetchSectionVideos(section = section, mode = mode, page = page)
                         if (mainGen.get() == gen) {
@@ -687,103 +720,76 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshCurrentVideo() {
-        if (_uiState.value.activeVideoDetail == null) return
+        val entry = _uiState.value.activeVideoDetail ?: return
+        if (entry.isSubmittingRating || entry.activeFavoriteAction != null) return
         loadTopVideoDetail()
     }
 
-    fun loadMoreComments() {
-        if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
-        val top = _uiState.value.activeVideoDetail ?: return
-        val detail = top.detail ?: return
-        if (top.isLoadingMoreComments || !top.commentsHasMore) return
-        val expectedDepth = _uiState.value.videoDetailStack.size
-        val nextPage = top.commentsLoadedPage + 1
-        val allLang = top.allLanguagesComments
-        updateTopVideoDetail { it.copy(isLoadingMoreComments = true) }
+    private fun <T> runVideoAction(
+        owner: VideoDetailState,
+        busy: (VideoDetailState, Boolean) -> VideoDetailState,
+        fallback: String,
+        success: String? = null,
+        request: suspend () -> T,
+        applyResult: (VideoDetailState, VideoDetail, T) -> VideoDetailState
+    ) {
+        if (owner.isLoading) return
+        val session = appStateStore.currentSessionGeneration()
+        fun visible(): Boolean {
+            val state = _uiState.value
+            val current = state.activeVideoDetail
+            return session == appStateStore.currentSessionGeneration() &&
+                state.topOverlay == CatalogOverlayKind.VIDEO &&
+                current?.entryId == owner.entryId && current.revision == owner.revision
+        }
+        _uiState.update { state -> state.updateVideoEntry(owner) { busy(it, true) } }
         viewModelScope.launch {
             try {
-                val res = catalogRepo.fetchVideoCommentsPage(
-                    videoId = detail.videoId,
-                    page = nextPage,
-                    allLanguages = allLang
-                )
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { state ->
-                        val cur = state.detail ?: return@updateTopVideoDetail state
-                        val merged = if (nextPage == 1) {
-                            res.items
-                        } else {
-                            (cur.comments + res.items).distinctBy { Triple(it.author, it.date, it.content) }
-                        }
-                        state.copy(
-                            detail = cur.copy(comments = merged),
-                            commentsLoadedPage = nextPage,
-                            commentsHasMore = res.hasNextPage,
-                            isLoadingMoreComments = false
-                        )
+                val result = request()
+                if (session != appStateStore.currentSessionGeneration()) return@launch
+                _uiState.update { state ->
+                    state.updateVideoEntry(owner) { entry ->
+                        entry.detail?.let { applyResult(entry, it, result) } ?: entry
                     }
                 }
+                if (success != null && visible()) appStateStore.showSnack(success)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isLoadingMoreComments = false) }
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
             } catch (e: Exception) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isLoadingMoreComments = false) }
+                if (!visible()) return@launch
+                when (e) {
+                    is CloudflareChallengeException -> appStateStore.openCloudflareWebView(e.targetUrl)
+                    is LoginRequiredException -> appStateStore.openLoginWebView()
+                    else -> appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: fallback)
                 }
-                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "加载更多评论失败")
+            } finally {
+                _uiState.update { state -> state.updateVideoEntry(owner) { busy(it, false) } }
             }
         }
     }
 
-    fun loadMoreReviews() {
+    fun loadMoreComments() = loadDiscussionPage(reviews = false)
+
+    fun loadMoreReviews() = loadDiscussionPage(reviews = true)
+
+    private fun loadDiscussionPage(reviews: Boolean) {
         if (_uiState.value.topOverlay != CatalogOverlayKind.VIDEO) return
         val top = _uiState.value.activeVideoDetail ?: return
         val detail = top.detail ?: return
-        if (top.isLoadingMoreReviews || !top.reviewsHasMore) return
-        val expectedDepth = _uiState.value.videoDetailStack.size
-        val nextPage = top.reviewsLoadedPage + 1
-        val allLang = top.allLanguagesComments
-        updateTopVideoDetail { it.copy(isLoadingMoreReviews = true) }
-        viewModelScope.launch {
-            try {
-                val res = catalogRepo.fetchVideoReviewsPage(
-                    videoId = detail.videoId,
-                    page = nextPage,
-                    allLanguages = allLang
-                )
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { state ->
-                        val cur = state.detail ?: return@updateTopVideoDetail state
-                        val merged = if (nextPage == 1) {
-                            res.items
-                        } else {
-                            (cur.reviews + res.items).distinctBy { Triple(it.author, it.date, it.content) }
-                        }
-                        state.copy(
-                            detail = cur.copy(reviews = merged),
-                            reviewsLoadedPage = nextPage,
-                            reviewsHasMore = res.hasNextPage,
-                            isLoadingMoreReviews = false
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isLoadingMoreReviews = false) }
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
-            } catch (e: Exception) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isLoadingMoreReviews = false) }
-                }
-                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "加载更多影评失败")
+        val nextPage = top.nextDiscussionPage(reviews) ?: return
+        runVideoAction(
+            owner = top,
+            busy = { state, loading ->
+                if (reviews) state.copy(isLoadingMoreReviews = loading)
+                else state.copy(isLoadingMoreComments = loading)
+            },
+            fallback = if (reviews) "加载更多影评失败" else "加载更多评论失败",
+            request = {
+                if (reviews) catalogRepo.fetchVideoReviewsPage(detail.videoId, nextPage, top.allLanguagesComments)
+                else catalogRepo.fetchVideoCommentsPage(detail.videoId, nextPage, top.allLanguagesComments)
             }
+        ) { state, current, page ->
+            state.withDiscussionPage(current, reviews, nextPage, page)
         }
     }
 
@@ -792,17 +798,12 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         val top = _uiState.value.activeVideoDetail ?: return
         val detail = top.detail ?: return
         if (top.isLoadingMoreComments || top.isLoadingMoreReviews) return
-        val expectedDepth = _uiState.value.videoDetailStack.size
         val nextAllLang = !top.allLanguagesComments
-        updateTopVideoDetail {
-            it.copy(
-                allLanguagesComments = nextAllLang,
-                isLoadingMoreComments = true,
-                isLoadingMoreReviews = true
-            )
-        }
-        viewModelScope.launch {
-            try {
+        runVideoAction(
+            owner = top,
+            busy = { state, loading -> state.copy(isLoadingMoreComments = loading, isLoadingMoreReviews = loading) },
+            fallback = "切换语言失败",
+            request = {
                 val reviewsRes = catalogRepo.fetchVideoReviewsPage(
                     videoId = detail.videoId,
                     page = 1,
@@ -813,40 +814,21 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                     page = 1,
                     allLanguages = nextAllLang
                 )
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { state ->
-                        val cur = state.detail ?: return@updateTopVideoDetail state
-                        state.copy(
-                            detail = cur.copy(
-                                reviews = reviewsRes.items,
-                                comments = commentsRes.items
-                            ),
-                            reviewsLoadedPage = 1,
-                            reviewsHasMore = reviewsRes.hasNextPage,
-                            commentsLoadedPage = 1,
-                            commentsHasMore = commentsRes.hasNextPage,
-                            isLoadingMoreReviews = false,
-                            isLoadingMoreComments = false
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail {
-                        it.copy(isLoadingMoreReviews = false, isLoadingMoreComments = false)
-                    }
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
-            } catch (e: Exception) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail {
-                        it.copy(isLoadingMoreReviews = false, isLoadingMoreComments = false)
-                    }
-                }
-                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "切换语言失败")
+                reviewsRes to commentsRes
             }
+        ) { state, cur, pages ->
+            val (reviewsRes, commentsRes) = pages
+            state.copy(
+                allLanguagesComments = nextAllLang,
+                detail = cur.copy(
+                    reviews = reviewsRes.items,
+                    comments = commentsRes.items
+                ),
+                reviewsLoadedPage = 1,
+                reviewsHasMore = reviewsRes.hasNextPage,
+                commentsLoadedPage = 1,
+                commentsHasMore = commentsRes.hasNextPage
+            )
         }
     }
 
@@ -855,52 +837,27 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         val top = _uiState.value.activeVideoDetail ?: return
         val detail = top.detail ?: return
         if (top.activeFavoriteAction != null) return
-        val expectedDepth = _uiState.value.videoDetailStack.size
         val targetId = detail.ajaxId.ifBlank { detail.videoId }
         val currentlyMarked = detail.userStatus.isMarked(type)
         val nextMarked = !currentlyMarked
-
-        updateTopVideoDetail { it.copy(activeFavoriteAction = type) }
-        viewModelScope.launch {
-            try {
+        runVideoAction(
+            owner = top,
+            busy = { state, loading -> state.copy(activeFavoriteAction = if (loading) type else null) },
+            fallback = "操作失败，请稍后重试",
+            success = if (nextMarked) "已标记为${type.label}" else "已取消${type.label}",
+            request = {
                 catalogRepo.toggleVideoFavoriteStatus(
                     ajaxId = targetId,
                     type = type,
                     currentlyMarked = currentlyMarked
                 )
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { state ->
-                        val curDetail = state.detail ?: return@updateTopVideoDetail state
-                        state.copy(
-                            detail = curDetail.copy(
-                                userStatus = curDetail.userStatus.withToggled(type, nextMarked)
-                            ),
-                            activeFavoriteAction = null
-                        )
-                    }
-                    appStateStore.showSnack(
-                        if (nextMarked) "已标记为${type.label}" else "已取消${type.label}"
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(activeFavoriteAction = null) }
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
-            } catch (e: LoginRequiredException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(activeFavoriteAction = null) }
-                }
-                appStateStore.showSnack(e.message ?: "请先登录")
-                appStateStore.openLoginWebView()
-            } catch (e: Exception) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(activeFavoriteAction = null) }
-                }
-                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "操作失败，请稍后重试")
             }
+        ) { state, curDetail, _ ->
+            state.copy(
+                detail = curDetail.copy(
+                    userStatus = curDetail.userStatus.withToggled(type, nextMarked)
+                )
+            )
         }
     }
 
@@ -910,45 +867,22 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         val detail = top.detail ?: return
         if (top.isSubmittingRating) return
         val safeScore = score.coerceIn(1, 10)
-        val expectedDepth = _uiState.value.videoDetailStack.size
         val targetId = detail.ajaxId.ifBlank { detail.videoId }
-
-        updateTopVideoDetail { it.copy(isSubmittingRating = true) }
-        viewModelScope.launch {
-            try {
-                val updatedScore = catalogRepo.submitVideoRating(targetId, safeScore)
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { state ->
-                        val curDetail = state.detail ?: return@updateTopVideoDetail state
-                        state.copy(
-                            detail = curDetail.copy(
-                                score = updatedScore ?: curDetail.score,
-                                userStatus = curDetail.userStatus.copy(userScore = safeScore)
-                            ),
-                            isSubmittingRating = false
-                        )
-                    }
-                    appStateStore.showSnack("已提交评分：$safeScore 分")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isSubmittingRating = false) }
-                }
-                appStateStore.openCloudflareWebView(e.targetUrl)
-            } catch (e: LoginRequiredException) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isSubmittingRating = false) }
-                }
-                appStateStore.showSnack(e.message ?: "请先登录")
-                appStateStore.openLoginWebView()
-            } catch (e: Exception) {
-                if (isExpectedVideoOnTop(expectedDepth)) {
-                    updateTopVideoDetail { it.copy(isSubmittingRating = false) }
-                }
-                appStateStore.showSnack(e.message?.takeIf { it.isNotBlank() } ?: "评分失败，请稍后重试")
+        runVideoAction(
+            owner = top,
+            busy = { state, loading -> state.copy(isSubmittingRating = loading) },
+            fallback = "评分失败，请稍后重试",
+            success = "已提交评分：$safeScore 分",
+            request = {
+                catalogRepo.submitVideoRating(targetId, safeScore)
             }
+        ) { state, curDetail, updatedScore ->
+            state.copy(
+                detail = curDetail.copy(
+                    score = updatedScore ?: curDetail.score,
+                    userStatus = curDetail.userStatus.copy(userScore = safeScore)
+                )
+            )
         }
     }
 
@@ -974,7 +908,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         detailJob?.cancel()
         val gen = detailGen.incrementAndGet()
 
-        updateTopVideoDetail { it.copy(isLoading = true, error = null, isCloudflareError = false) }
+        updateTopVideoDetail { it.newRevision().copy(isLoading = true, error = null, isCloudflareError = false) }
         detailJob = viewModelScope.launch {
             try {
                 val detail = catalogRepo.fetchVideoDetail(top.videoId)
@@ -1066,6 +1000,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeAllOverlays() {
+        cancelSearch()
         subListJob?.cancel()
         subListGen.incrementAndGet()
         detailJob?.cancel()
@@ -1080,6 +1015,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun resetForSiteChange() {
+        cancelSearch()
         mainJob?.cancel()
         subListJob?.cancel()
         detailJob?.cancel()
@@ -1091,15 +1027,34 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshActiveForSession() {
+        cancelSearch()
         val current = _uiState.value
         when (current.topOverlay) {
-            CatalogOverlayKind.VIDEO -> refreshCurrentVideo()
+            CatalogOverlayKind.VIDEO -> loadTopVideoDetail()
             CatalogOverlayKind.SUB_LIST -> refreshSubList()
-            null -> {
-                if (current.activeSection != CatalogSection.ADVANCED_SEARCH) {
-                    refreshActiveSection()
-                }
-            }
+            null -> refreshActiveSection()
         }
+    }
+}
+
+internal fun VideoDetailState.nextDiscussionPage(reviews: Boolean): Int? = when {
+    reviews && reviewsHasMore && !isLoadingMoreReviews -> reviewsLoadedPage + 1
+    !reviews && commentsHasMore && !isLoadingMoreComments -> commentsLoadedPage + 1
+    else -> null
+}
+
+internal fun VideoDetailState.withDiscussionPage(
+    current: VideoDetail,
+    reviews: Boolean,
+    page: Int,
+    result: VideoCommentPage
+): VideoDetailState {
+    val previous = if (reviews) current.reviews else current.comments
+    val merged = if (page == 1) result.items else
+        (previous + result.items).distinctBy { Triple(it.author, it.date, it.content) }
+    return if (reviews) {
+        copy(detail = current.copy(reviews = merged), reviewsLoadedPage = page, reviewsHasMore = result.hasNextPage)
+    } else {
+        copy(detail = current.copy(comments = merged), commentsLoadedPage = page, commentsHasMore = result.hasNextPage)
     }
 }

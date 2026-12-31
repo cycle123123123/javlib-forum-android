@@ -108,11 +108,7 @@ class AppStateStore(
             languagePath = sessionStore.languagePath,
             themeMode = sessionStore.themeMode,
             textOnlyMode = sessionStore.textOnlyMode,
-            blockedAuthors = sessionStore.blacklistCsv
-                .split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet(),
+            blockedAuthors = sessionStore.selectBlockOwner(""),
             bookmarks = localRecords.loadBookmarks(),
             history = localRecords.loadHistory(),
             videoBookmarks = localRecords.loadVideoBookmarks(),
@@ -133,6 +129,9 @@ class AppStateStore(
         fetchInboxMessages = { fetchPrivateMessages(outbox = false) },
         onLogDebug = { msg -> Log.d("JavLibForum", msg) },
         onLogWarn = { msg, err -> if (err != null) Log.w("JavLibForum", msg, err) else Log.w("JavLibForum", msg) },
+        restoreBlocks = { profile ->
+            sessionStore.selectBlockOwner(if (profile.loggedIn) profile.username else "")
+        },
         onFetchedAccountIdentityChanged = {
             _refreshEvents.tryEmit(
                 SessionRefreshEvent(refreshFeedOrTopic = false, refreshAccount = false, refreshPm = true)
@@ -213,39 +212,7 @@ class AppStateStore(
             val existingHistory = s.history.firstOrNull { it.topicId == detail.topicId }
             val existingAuthor = existingBookmark?.author?.ifBlank { null }
                 ?: existingHistory?.author?.ifBlank { null }
-            val resolvedAuthor = detail.opAuthor.ifBlank {
-                existingAuthor ?: detail.posts.firstOrNull()?.author.orEmpty()
-            }
-            val knownTotalPages = maxOf(
-                existingBookmark?.lastKnownTotalPages ?: 1,
-                detail.totalPages.coerceAtLeast(1)
-            )
-            val isViewingLastPage = detail.currentPage >= detail.totalPages.coerceAtLeast(1)
-            val knownPostCount = if (isViewingLastPage) {
-                detail.posts.size
-            } else {
-                existingBookmark?.lastKnownPostCount ?: 0
-            }
-            val stillHasUpdate = if (isViewingLastPage || (existingBookmark != null && existingBookmark.latestTotalPages > 0 && detail.currentPage >= existingBookmark.latestTotalPages)) {
-                false
-            } else {
-                existingBookmark?.hasUpdate ?: false
-            }
-
-            val rec = SavedTopicRecord(
-                topicId = detail.topicId,
-                boardId = detail.boardId,
-                boardName = detail.boardName,
-                title = detail.title,
-                author = resolvedAuthor,
-                lastPage = detail.currentPage,
-                updatedAt = now,
-                lastKnownTotalPages = knownTotalPages,
-                lastKnownPostCount = knownPostCount,
-                latestTotalPages = if (isViewingLastPage) detail.totalPages else existingBookmark?.latestTotalPages ?: 0,
-                latestPostCount = if (isViewingLastPage) detail.posts.size else existingBookmark?.latestPostCount ?: 0,
-                hasUpdate = stillHasUpdate
-            )
+            val rec = recordVisit(detail, existingBookmark, existingAuthor, now)
             val nextHistory = (listOf(rec) + s.history.filterNot { it.topicId == detail.topicId }).take(100)
             historyToSave = nextHistory
 
@@ -483,36 +450,62 @@ class AppStateStore(
         return encodeLocalBackup(snapshot)
     }
 
-    fun importLocalBackupJson(raw: String): Result<String> {
+    suspend fun importLocalBackupJson(raw: String): Result<String> {
+        val owner = sessionStore.blockOwner
         val decoded = decodeLocalBackup(raw).getOrElse { return Result.failure(it) }
-        val current = _state.value
-        val currentSnapshot = LocalBackupSnapshot(
-            topicBookmarks = current.bookmarks,
-            topicHistory = current.history,
-            videoBookmarks = current.videoBookmarks,
-            videoHistory = current.videoHistory,
-            catalogSearchHistory = sessionStore.loadCatalogSearchHistory(),
-            blockedAuthors = current.blockedAuthors
-        )
-        val merged = mergeBackupSnapshots(currentSnapshot, decoded)
-        localRecords.saveBookmarks(merged.topicBookmarks)
-        localRecords.saveHistory(merged.topicHistory)
-        localRecords.saveVideoBookmarks(merged.videoBookmarks)
-        localRecords.saveVideoHistory(merged.videoHistory)
-        sessionStore.saveCatalogSearchHistory(merged.catalogSearchHistory)
-        sessionStore.blacklistCsv = merged.blockedAuthors.joinToString(",")
-        _state.update {
-            it.copy(
-                bookmarks = merged.topicBookmarks,
-                history = merged.topicHistory,
-                videoBookmarks = merged.videoBookmarks,
-                videoHistory = merged.videoHistory,
-                blockedAuthors = merged.blockedAuthors
-            )
+        return try {
+            localRecords.importBackup {
+                check(owner == sessionStore.blockOwner) { "帐号已变化，请重新导入" }
+                val current = _state.value
+                val before = LocalBackupSnapshot(
+                    topicBookmarks = current.bookmarks,
+                    topicHistory = current.history,
+                    videoBookmarks = current.videoBookmarks,
+                    videoHistory = current.videoHistory,
+                    catalogSearchHistory = sessionStore.loadCatalogSearchHistory(),
+                    blockedAuthors = current.blockedAuthors
+                )
+                val merged = mergeBackupSnapshots(before, decoded)
+                val local = sessionStore.importedBlocks(owner) + decoded.blockedAuthors
+                check(sessionStore.commitBackup(merged, owner, local)) { "备份写入失败，请检查可用空间" }
+                withContext(Dispatchers.Main.immediate) {
+                    _state.update { latest ->
+                        // Keep edits made while the disk commit was in flight.
+                        val unchanged = latest.bookmarks === current.bookmarks &&
+                            latest.history === current.history && latest.videoBookmarks === current.videoBookmarks &&
+                            latest.videoHistory === current.videoHistory && latest.blockedAuthors === current.blockedAuthors
+                        val result = if (unchanged) merged else mergeBackupSnapshots(
+                            before.copy(
+                                topicBookmarks = latest.bookmarks,
+                                topicHistory = latest.history,
+                                videoBookmarks = latest.videoBookmarks,
+                                videoHistory = latest.videoHistory,
+                                blockedAuthors = latest.blockedAuthors
+                            ), decoded
+                        )
+                        latest.copy(
+                            bookmarks = result.topicBookmarks,
+                            history = result.topicHistory,
+                            videoBookmarks = result.videoBookmarks,
+                            videoHistory = result.videoHistory,
+                            blockedAuthors = if (owner == sessionStore.blockOwner) result.blockedAuthors else latest.blockedAuthors
+                        )
+                    }
+                    val after = _state.value
+                    if (after.bookmarks != merged.topicBookmarks) localRecords.saveBookmarks(after.bookmarks)
+                    if (after.history != merged.topicHistory) localRecords.saveHistory(after.history)
+                    if (after.videoBookmarks != merged.videoBookmarks) localRecords.saveVideoBookmarks(after.videoBookmarks)
+                    if (after.videoHistory != merged.videoHistory) localRecords.saveVideoHistory(after.videoHistory)
+                }
+                val added = merged.topicBookmarks.size + merged.videoBookmarks.size -
+                    before.topicBookmarks.size - before.videoBookmarks.size
+                Result.success("已合并恢复，新增收藏 $added 条")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
-        return Result.success(
-            "已合并恢复：帖子收藏 ${merged.topicBookmarks.size}、影片收藏 ${merged.videoBookmarks.size}、足迹 ${merged.topicHistory.size + merged.videoHistory.size}"
-        )
     }
 
     fun openCloudflareWebView(targetUrl: String = sessionStore.buildUrl("publicgroups.php")) {
@@ -701,6 +694,7 @@ internal class AccountSessionCoordinator(
     private val fetchInboxMessages: suspend () -> List<PrivateMessage>,
     private val onLogDebug: (String) -> Unit = {},
     private val onLogWarn: (String, Throwable?) -> Unit = { _, _ -> },
+    private val restoreBlocks: (UserProfile) -> Set<String> = { emptySet() },
     private val onFetchedAccountIdentityChanged: () -> Unit = {}
 ) {
     private val lock = Any()
@@ -794,7 +788,7 @@ internal class AccountSessionCoordinator(
                     isLoadingAccount = true,
                     unreadPmCount = 0,
                     followedAuthors = emptySet(),
-                    blockedAuthors = emptySet()
+                    blockedAuthors = restoreBlocks(UserProfile())
                 )
             }
         }
@@ -863,7 +857,7 @@ internal class AccountSessionCoordinator(
                                 isLoadingAccount = false,
                                 unreadPmCount = if (clearUnread) 0 else s.unreadPmCount,
                                 followedAuthors = if (identityChanged) emptySet() else s.followedAuthors,
-                                blockedAuthors = if (identityChanged) emptySet() else s.blockedAuthors
+                                blockedAuthors = if (identityChanged) restoreBlocks(profile) else s.blockedAuthors
                             )
                         }
                     }
@@ -961,7 +955,7 @@ internal class AccountSessionCoordinator(
                     isLoadingAccount = false,
                     unreadPmCount = if (clearUnread) 0 else s.unreadPmCount,
                     followedAuthors = if (identityChanged) emptySet() else s.followedAuthors,
-                    blockedAuthors = if (identityChanged) emptySet() else s.blockedAuthors
+                    blockedAuthors = if (identityChanged) restoreBlocks(profile) else s.blockedAuthors
                 )
             }
         }
@@ -1042,4 +1036,40 @@ internal class AccountSessionCoordinator(
             job.cancel()
         }
     }
+}
+
+
+internal fun recordVisit(
+    detail: TopicDetailPage,
+    existingBookmark: SavedTopicRecord?,
+    existingAuthor: String?,
+    now: Long
+): SavedTopicRecord {
+    val resolvedAuthor = detail.opAuthor.ifBlank {
+        existingAuthor ?: detail.posts.firstOrNull()?.author.orEmpty()
+    }
+    val isViewingLastPage = detail.currentPage >= detail.totalPages.coerceAtLeast(1)
+    val knownTotalPages = if (isViewingLastPage) detail.totalPages.coerceAtLeast(1)
+        else existingBookmark?.lastKnownTotalPages ?: detail.totalPages.coerceAtLeast(1)
+    val knownPostCount = if (isViewingLastPage) {
+        detail.posts.size
+    } else {
+        existingBookmark?.lastKnownPostCount ?: 0
+    }
+    val stillHasUpdate = !isViewingLastPage && existingBookmark?.hasUpdate == true
+
+    return SavedTopicRecord(
+        topicId = detail.topicId,
+        boardId = detail.boardId,
+        boardName = detail.boardName,
+        title = detail.title,
+        author = resolvedAuthor,
+        lastPage = detail.currentPage,
+        updatedAt = now,
+        lastKnownTotalPages = knownTotalPages,
+        lastKnownPostCount = knownPostCount,
+        latestTotalPages = detail.totalPages.coerceAtLeast(1),
+        latestPostCount = if (isViewingLastPage) detail.posts.size else existingBookmark?.latestPostCount ?: 0,
+        hasUpdate = stillHasUpdate
+    )
 }

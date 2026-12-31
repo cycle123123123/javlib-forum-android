@@ -6,6 +6,7 @@ import com.javlib.forum.data.network.decodeTopicRecords
 import com.javlib.forum.data.network.decodeVideoRecords
 import com.javlib.forum.data.network.encodeTopicRecords
 import com.javlib.forum.data.network.encodeVideoRecords
+import java.io.InputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,6 +43,18 @@ internal fun encodeLocalBackup(snapshot: LocalBackupSnapshot): String {
     return root.toString(2)
 }
 
+internal fun readBackupText(input: InputStream, limit: Int = 16 * 1024 * 1024): String {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        require(count <= limit - output.size()) { "备份文件过大，请拆分后导入" }
+        output.write(buffer, 0, count)
+    }
+    return output.toString("UTF-8")
+}
+
 internal fun decodeLocalBackup(raw: String): Result<LocalBackupSnapshot> {
     if (raw.isBlank()) {
         return Result.failure(IllegalArgumentException("备份文件内容为空"))
@@ -52,6 +65,21 @@ internal fun decodeLocalBackup(raw: String): Result<LocalBackupSnapshot> {
             val fmt = obj.optString("format", "")
             if (fmt != BACKUP_FORMAT) {
                 throw IllegalArgumentException("无法识别的备份格式：$fmt")
+            }
+        }
+        val fields = listOf("topicBookmarks", "topicHistory", "videoBookmarks", "videoHistory", "catalogSearchHistory", "blockedAuthors")
+        require(fields.any(obj::has)) { "未找到备份数据" }
+        if (obj.has("format")) require(obj.has("version")) { "缺少备份版本" }
+        if (obj.has("version")) require(obj.get("version") is Int) { "版本格式错误" }
+        for (field in fields.filter(obj::has)) {
+            val items = obj.optJSONArray(field) ?: error("无效的备份字段")
+            for (i in 0 until items.length()) {
+                val valid = when {
+                    field.startsWith("topic") -> (items.optJSONObject(i)?.optInt("topicId") ?: 0) > 0
+                    field.startsWith("video") -> (items.optJSONObject(i)?.opt("videoId") as? String)?.isNotBlank() == true
+                    else -> items.opt(i) is String
+                }
+                require(valid) { "备份字段 $field 第 ${i + 1} 项无效" }
             }
         }
         val version = obj.optInt("version", BACKUP_VERSION)
@@ -84,9 +112,10 @@ internal fun decodeLocalBackup(raw: String): Result<LocalBackupSnapshot> {
 private fun decodeStringList(arr: JSONArray?): List<String> {
     if (arr == null) return emptyList()
     val result = mutableListOf<String>()
+    val seen = HashSet<String>()
     for (i in 0 until arr.length()) {
         val item = arr.optString(i, "").trim()
-        if (item.isNotEmpty() && result.none { it.equals(item, ignoreCase = true) }) {
+        if (item.isNotEmpty() && seen.add(item.lowercase())) {
             result += item
         }
     }
@@ -128,14 +157,8 @@ internal fun mergeBackupSnapshots(
         }
     }.take(10)
 
-    val mergedBlocked = buildList<String> {
-        (current.blockedAuthors + incoming.blockedAuthors).forEach { raw ->
-            val trimmed = raw.trim()
-            if (trimmed.isNotEmpty() && none { it.equals(trimmed, ignoreCase = true) }) {
-                add(trimmed)
-            }
-        }
-    }.toSet()
+    val mergedBlocked = (current.blockedAuthors + incoming.blockedAuthors)
+        .map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.toSet()
 
     return LocalBackupSnapshot(
         version = BACKUP_VERSION,

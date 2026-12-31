@@ -1,6 +1,9 @@
 package com.javlib.forum.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -248,7 +251,7 @@ fun ForumFeedScreen(
 
             // Board Pills
             Row(
-                modifier = Modifier
+                modifier = Modifier.selectableGroup()
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -259,7 +262,7 @@ fun ForumFeedScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (selected) IosColors.Blue else IosColors.Fill)
-                            .clickable { onSelectBoard(board.id) }
+                            .selectable(selected = selected, role = Role.Tab) { onSelectBoard(board.id) }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(

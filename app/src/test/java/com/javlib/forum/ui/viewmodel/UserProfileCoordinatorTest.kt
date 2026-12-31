@@ -769,4 +769,21 @@ class UserProfileCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun oldRelationshipCannotReachSamePageAfterSessionChange() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val gate = CompletableDeferred<UserPublicProfile>()
+            val h = Harness(scope, fetchProfileImpl = { gate.await() })
+            h.coordinator.openUserProfile("alice")
+            h.session = h.session.copy(sessionGeneration = 1)
+            gate.complete(UserPublicProfile("alice", isFollowed = true))
+            assertNull(h.coordinator.uiState.value.profile)
+            assertFalse(h.coordinator.uiState.value.isLoadingProfile)
+        } finally {
+            scope.cancel()
+        }
+    }
+
 }

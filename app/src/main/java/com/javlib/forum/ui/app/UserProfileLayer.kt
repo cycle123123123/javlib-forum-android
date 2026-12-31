@@ -47,10 +47,7 @@ fun UserProfileLayer(
                         userProfileViewModel.closeProfile()
                         onOpenTopic(target.topicId, target.page, openDetailTopicId != null)
                     }
-                    is ForumLinkTarget.Board -> {
-                        userProfileViewModel.closeProfile()
-                        onOpenBoard(target.boardId, target.page)
-                    }
+                    is ForumLinkTarget.Board -> onOpenBoard(target.boardId, target.page)
                     null -> if (url.isNotBlank()) {
                         val videoId = CatalogParser.parseVideoLink(url, mirrorHost)
                         if (videoId != null) {

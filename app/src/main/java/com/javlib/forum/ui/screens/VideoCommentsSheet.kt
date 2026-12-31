@@ -1,6 +1,9 @@
 package com.javlib.forum.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -138,7 +141,7 @@ internal fun VideoCommentsBottomSheetContent(
             )
             Spacer(modifier = Modifier.height(10.dp))
             Row(
-                modifier = Modifier
+                modifier = Modifier.selectableGroup()
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(IosColors.Fill)
@@ -168,7 +171,7 @@ internal fun VideoCommentsBottomSheetContent(
                                     Modifier
                                 }
                             )
-                            .clickable { onSelectTab(tab) }
+                            .selectable(selected = selected, role = Role.Tab) { onSelectTab(tab) }
                             .padding(vertical = 9.dp, horizontal = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {

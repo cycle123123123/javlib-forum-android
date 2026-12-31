@@ -66,7 +66,6 @@ fun WebViewModalScreen(
     var currentUrl by remember { mutableStateOf(task.url) }
     var injected by remember { mutableStateOf(false) }
     var autoClosed by remember { mutableStateOf(false) }
-    var canGoBack by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -88,12 +87,11 @@ fun WebViewModalScreen(
         runCatching { cb?.onCustomViewHidden() }
     }
 
-    BackHandler(enabled = customView != null || canGoBack) {
+    BackHandler {
         when {
             customView != null -> dismissCustomView()
             webViewRef?.canGoBack() == true -> webViewRef?.goBack()
             else -> {
-                canGoBack = false
                 syncMirrorCookiesIfNeeded(currentUrl)
                 onClose(null, null, currentUrl)
             }
@@ -336,7 +334,6 @@ fun WebViewModalScreen(
                                 if (!url.isNullOrBlank()) {
                                     currentUrl = url
                                 }
-                                canGoBack = view?.canGoBack() == true
                             }
 
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -344,14 +341,12 @@ fun WebViewModalScreen(
                                 if (!url.isNullOrBlank()) {
                                     currentUrl = url
                                 }
-                                canGoBack = view?.canGoBack() == true
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 val loadedUrl = url ?: task.url
                                 currentUrl = loadedUrl
-                                canGoBack = view?.canGoBack() == true
                                 syncMirrorCookiesIfNeeded(
                                     url = loadedUrl,
                                     runtimeUa = if (isMirrorTask) view?.settings?.userAgentString else null

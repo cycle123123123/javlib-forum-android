@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -180,6 +183,9 @@ private fun JavLibForumApp(
                 }
             }
             if (event.refreshPm) {
+                catalogViewModel.cancelSearch()
+                userProfileViewModel.refreshProfile()
+                topicViewModel.onSessionChanged()
                 pmViewModel.cancelPendingRequestsForSessionChange()
                 if (feedViewModel.uiState.value.activeTab == MainTab.PM) {
                     pmViewModel.loadPrivateMessages(pmViewModel.uiState.value.pmOutbox)
@@ -199,6 +205,13 @@ private fun JavLibForumApp(
         }
     }
 
+    val openBoard: (Int, Int) -> Unit = { boardId, page ->
+        userProfileViewModel.closeProfile()
+        topicViewModel.closeAllTopics()
+        accountViewModel.closeSocialPage()
+        feedViewModel.selectBoard(boardId, switchToForumTab = true, page = page)
+    }
+
     val webTask = sessionState.webViewTask
     val pmTarget = pmState.pmModalRecipient
     val pmDetail = pmState.openPmDetail
@@ -206,6 +219,35 @@ private fun JavLibForumApp(
     val socialPage = accountState.activeSocialPage
     val openDetail = topicState.openTopicDetail
     val catalogTopOverlay = catalogState.topOverlay
+
+    var confirmDiscard by remember(pmTarget, feedState.showComposeTopic, webTask) { mutableStateOf(false) }
+    val closeEditor: () -> Unit = {
+        if (pmTarget != null) pmViewModel.closePmModal() else feedViewModel.closeComposeTopic()
+    }
+    val requestCloseEditor: () -> Unit = {
+        val dirty = if (pmTarget != null) {
+            pmState.hasEditedModal()
+        } else {
+            feedState.composeTitle.isNotEmpty() || feedState.composeBody.isNotEmpty()
+        }
+        val sending = if (pmTarget != null) pmState.isSendingPmModal else feedState.isSubmittingCompose
+        if (dirty && !sending) confirmDiscard = true else closeEditor()
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            containerColor = IosColors.Surface,
+            title = { Text("放弃未发送的内容？", color = IosColors.Label) },
+            confirmButton = {
+                TextButton(onClick = { confirmDiscard = false; closeEditor() }) {
+                    Text("放弃", color = IosColors.Red)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑", color = IosColors.Blue) }
+            }
+        )
+    }
 
     // Back gesture handling in reverse Z-stack order (Layer 3.6 catalog overlays sit above Layer 3.5 profile)
     BackHandler(
@@ -220,9 +262,9 @@ private fun JavLibForumApp(
     ) {
         when {
             webTask != null -> appStateStore.closeWebViewTask()
-            pmTarget != null -> pmViewModel.closePmModal()
+            pmTarget != null -> requestCloseEditor()
             pmDetail != null -> pmViewModel.closePmDetail()
-            feedState.showComposeTopic -> feedViewModel.closeComposeTopic()
+            feedState.showComposeTopic -> requestCloseEditor()
             catalogTopOverlay != null -> catalogViewModel.closeTopOverlay()
             activeUserProfile != null -> userProfileViewModel.closeProfile()
             openDetail != null -> topicViewModel.closeTopic()
@@ -300,10 +342,7 @@ private fun JavLibForumApp(
                 onOpenTopic = { topicId, page ->
                     topicViewModel.openTopic(topicId = topicId, page = page)
                 },
-                onOpenBoard = { boardId, page ->
-                    topicViewModel.closeAllTopics()
-                    feedViewModel.selectBoard(boardId, switchToForumTab = true, page = page)
-                },
+                onOpenBoard = openBoard,
                 mirrorHost = sessionState.mirrorHost,
                 onOpenVideo = { videoId ->
                     catalogViewModel.openVideo(videoId = videoId)
@@ -338,9 +377,7 @@ private fun JavLibForumApp(
                         refreshOnClose = true
                     )
                 },
-                onOpenBoard = { boardId, page ->
-                    feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
-                },
+                onOpenBoard = openBoard,
                 mirrorHost = sessionState.mirrorHost,
                 onOpenVideo = { videoId ->
                     catalogViewModel.openVideo(videoId = videoId)
@@ -366,10 +403,7 @@ private fun JavLibForumApp(
                         pushToBackStack = pushToBackStack
                     )
                 },
-                onOpenBoard = { boardId, page ->
-                    topicViewModel.closeAllTopics()
-                    feedViewModel.selectBoard(boardId = boardId, switchToForumTab = true, page = page)
-                },
+                onOpenBoard = openBoard,
                 mirrorHost = sessionState.mirrorHost,
                 onOpenVideo = { videoId ->
                     catalogViewModel.openVideo(videoId = videoId)
@@ -420,6 +454,7 @@ private fun JavLibForumApp(
         // Layer 4: Compose Topic / PM Detail / PM Compose Modal
         if (feedState.showComposeTopic) {
             ComposeTopicLayer(
+                onCancel = requestCloseEditor,
                 feedState = feedState,
                 feedViewModel = feedViewModel,
                 onTopicPublished = { tid, bid, p, bName ->
@@ -438,6 +473,7 @@ private fun JavLibForumApp(
 
         if (pmTarget != null) {
             PmComposeModalLayer(
+                onBack = requestCloseEditor,
                 pmState = pmState,
                 pmViewModel = pmViewModel
             )

@@ -1,6 +1,9 @@
 package com.javlib.forum.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -122,7 +125,7 @@ fun CatalogScreen(
         ) {
             LazyRow(
                 state = pillListState,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.selectableGroup().fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -132,7 +135,7 @@ fun CatalogScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (selected) IosColors.Blue else IosColors.Fill)
-                            .clickable { onSelectSection(section) }
+                            .selectable(selected = selected, role = Role.Tab) { onSelectSection(section) }
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
                         Text(
@@ -172,6 +175,9 @@ fun CatalogScreen(
                     keyword = state.searchKeyword,
                     searchHistory = state.searchHistory,
                     genreGroups = state.genreGroups,
+                    genresLoading = state.isLoadingMain,
+                    genresError = state.mainError,
+                    onRetryGenres = onRefresh,
                     isSubmittingSearch = state.isSubmittingSearch,
                     comboDraft = state.comboDraft,
                     comboLookupKind = state.comboLookupKind,

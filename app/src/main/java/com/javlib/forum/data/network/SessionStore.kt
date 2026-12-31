@@ -4,6 +4,7 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import com.javlib.forum.BuildConfig
+import com.javlib.forum.data.session.LocalBackupSnapshot
 import com.javlib.forum.data.model.SavedTopicRecord
 import com.javlib.forum.data.model.SavedVideoRecord
 import org.json.JSONArray
@@ -99,9 +100,48 @@ class SessionStore(context: Context) {
     val effectiveGithubRepo: String
         get() = githubRepoOverride.ifBlank { BuildConfig.GITHUB_REPO }
 
+    @Volatile
+    private var accountName = ""
+    internal val blockOwner: String get() = "$mirrorHost/${accountName.lowercase(Locale.ROOT)}"
+
+    internal fun selectBlockOwner(username: String): Set<String> {
+        accountName = username
+        return siteBlocks() + importedBlocks()
+    }
+
+    internal fun importedBlocks(owner: String = blockOwner): Set<String> =
+        prefs.getStringSet("local_blocks/$owner", null).orEmpty().toSet()
+
+    internal fun removeImportedBlock(name: String) {
+        prefs.edit().putStringSet("local_blocks/$blockOwner",
+            importedBlocks().filterNot { it.equals(name, true) }.toSet()).apply()
+    }
+
+    internal fun siteBlocks() = blacklistCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    // Old unscoped preferences remain untouched. Only reuse a web snapshot for its known owner.
+    internal val canReadWebBlocks: Boolean
+        get() = accountName.isNotBlank() && prefs.getString("web_blocks_owner/$mirrorHost", blockOwner) == blockOwner
+
+    internal fun markWebBlocksOwner(pending: Boolean = false) {
+        prefs.edit().putString("web_blocks_owner/$mirrorHost", if (pending) "pending" else blockOwner).apply()
+    }
+
     var blacklistCsv: String
-        get() = prefs.getString(KEY_BLACKLIST_CSV, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_BLACKLIST_CSV, value).apply()
+        get() = prefs.getString("$KEY_BLACKLIST_CSV/$blockOwner", "").orEmpty()
+        set(value) = prefs.edit().putString("$KEY_BLACKLIST_CSV/$blockOwner", value).apply()
+
+    internal fun commitBackup(snapshot: LocalBackupSnapshot, owner: String, local: Set<String>): Boolean {
+        val editor = prefs.edit()
+            .putString(KEY_BOOKMARKS, encodeTopicRecords(snapshot.topicBookmarks))
+            .putString(KEY_HISTORY, encodeTopicRecords(snapshot.topicHistory))
+            .putString(KEY_VIDEO_BOOKMARKS, encodeVideoRecords(snapshot.videoBookmarks))
+            .putString(KEY_VIDEO_HISTORY, encodeVideoRecords(snapshot.videoHistory))
+            .putString(KEY_CATALOG_SEARCH_HISTORY, JSONArray(snapshot.catalogSearchHistory).toString())
+            .putStringSet("local_blocks/$owner", local)
+        check(owner == blockOwner) { "帐号已变化，请重新导入" }
+        return editor.commit()
+    }
 
     private val defaultUa: String by lazy {
         runCatching { WebSettings.getDefaultUserAgent(context) }

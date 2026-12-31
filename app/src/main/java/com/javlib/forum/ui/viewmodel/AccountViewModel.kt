@@ -41,7 +41,10 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private val coordinator = AccountSocialCoordinator(
         scope = viewModelScope,
         fetchFavUsers = repository::fetchFavUsers,
-        removeFavUserRequest = repository::removeFavUser,
+        removeFavUserRequest = { user ->
+            repository.unfollowUser(user.username)
+            null // The endpoint confirms removal without returning the remaining list.
+        },
         fetchSignaturePage = repository::fetchSignaturePage,
         saveSignature = repository::saveSignature,
         fetchBlacklistPage = repository::fetchBlacklistPage,
@@ -130,7 +133,7 @@ internal fun mergeBlacklistSnapshot(
 internal class AccountSocialCoordinator(
     private val scope: CoroutineScope,
     private val fetchFavUsers: suspend () -> FavUsersPage,
-    private val removeFavUserRequest: suspend (SocialUserItem) -> FavUsersPage,
+    private val removeFavUserRequest: suspend (SocialUserItem) -> FavUsersPage?,
     private val fetchSignaturePage: suspend () -> SignaturePage,
     private val saveSignature: suspend (SignaturePage, String) -> SignaturePage,
     private val fetchBlacklistPage: suspend () -> BlacklistPage,
@@ -598,7 +601,7 @@ internal class AccountSocialCoordinator(
                         previousCommitVersion = previousFavCommitVersion
                     )
                     val nextFavPage = when {
-                        replaceAll -> updated
+                        replaceAll && updated != null -> updated
                         state.favUsersPage != null -> state.favUsersPage.copy(
                             users = state.favUsersPage.users.filterNot {
                                 normalizeKey(it.username) == targetKey
